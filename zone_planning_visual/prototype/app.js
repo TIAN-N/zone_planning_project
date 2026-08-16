@@ -1,0 +1,871 @@
+"use strict";
+
+const POPULATION_2024 = {
+  "荔湾区": { area: 59.10, population: 113.50, density: 19205 },
+  "越秀区": { area: 33.80, population: 98.00, density: 28994 },
+  "海珠区": { area: 90.40, population: 176.99, density: 19579 },
+  "天河区": { area: 96.33, population: 224.31, density: 23286 },
+  "白云区": { area: 795.79, population: 369.56, density: 4644 },
+  "黄埔区": { area: 484.17, population: 123.52, density: 2551 },
+  "番禺区": { area: 529.94, population: 284.53, density: 5369 },
+  "花都区": { area: 970.04, population: 175.06, density: 1805 },
+  "南沙区": { area: 783.86, population: 98.39, density: 1255 },
+  "从化区": { area: 1974.50, population: 73.97, density: 375 },
+  "增城区": { area: 1616.47, population: 159.97, density: 990 }
+};
+
+const DISTRICT_COLORS = ["#2dc5b8", "#6aa8ff", "#ab8bfa", "#f49a66", "#74d99f", "#e9c85c", "#e56d93", "#4eb6d8"];
+const CLUSTER_COLORS = {
+  "中心城区": "#36c8bb", "东部增长极": "#6f92f8", "北部生态带": "#76c989", "南部湾区": "#b184f2",
+  "中心西片": "#2fc6b0", "中心东片": "#54a8e8", "东部产业带": "#e1b858", "北部发展带": "#79bd89", "南部创新带": "#c07ae5"
+};
+
+const state = {
+  geojson: null,
+  current: { version: "gz-baseline", snapshot: "output", solution: "solution1" },
+  layers: { business: true, existingRooms: true, newRooms: true, links: true, polygons: true },
+  opacity: { business: 0.84, existingRooms: 1, newRooms: 1, links: 0.24, polygons: 0.48 },
+  filter: null,
+  selected: null,
+  styleType: "point",
+  customRules: [],
+  compare: false,
+  dataCache: new Map()
+};
+
+const catalog = [
+  {
+    id: "gz-baseline", name: "广州综区规划基准版", note: "2024 年人口密度合成样例 · 现网基础结构", status: "可用",
+    created: "2026-08-16 14:20", size: "13.2 MB", snapshots: ["output", "output2"], solutions: ["solution1", "solution2", "solution3"]
+  },
+  {
+    id: "gz-expansion", name: "广州综区规划扩容版", note: "模拟重点城区扩容与成本平衡策略", status: "2 条警告",
+    created: "2026-08-16 15:05", size: "15.2 MB", snapshots: ["output", "output2"], solutions: ["solution1", "solution2", "solution3"]
+  }
+];
+
+const STYLE_DEFAULTS = {
+  point: [
+    { name: "家庭业务", color: "#44d2cb", condition: "TYPE = home", enabled: true },
+    { name: "企业业务", color: "#ffac66", condition: "TYPE = enterprises", enabled: true },
+    { name: "基站业务", color: "#b28cff", condition: "TYPE = base_station", enabled: true }
+  ],
+  line: [
+    { name: "正常收敛", color: "#5ca6c5", condition: "DISTANCE ≤ 5 km", enabled: true },
+    { name: "超长收敛", color: "#ff6b7d", condition: "DISTANCE > 5 km", enabled: true }
+  ],
+  polygon: [
+    { name: "按 Cluster 分类", color: "#36c8bb", condition: "cluster_name 分类色板", enabled: true }
+  ]
+};
+
+function hashString(value) {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function createRandom(seedText) {
+  let seed = hashString(seedText) || 1;
+  return () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 4294967296;
+  };
+}
+
+function getRings(feature) {
+  const geometry = feature.geometry;
+  if (geometry.type === "Polygon") return [geometry.coordinates];
+  if (geometry.type === "MultiPolygon") return geometry.coordinates;
+  return [];
+}
+
+function ringBounds(ring) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  ring.forEach(([x, y]) => { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); });
+  return [minX, minY, maxX, maxY];
+}
+
+function pointInRing(point, ring) {
+  const [x, y] = point;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersect = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || Number.EPSILON) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInFeature(point, feature) {
+  return getRings(feature).some((polygon) => pointInRing(point, polygon[0]) && !polygon.slice(1).some((hole) => pointInRing(point, hole)));
+}
+
+function samplePoint(feature, random) {
+  const polygons = getRings(feature);
+  const weighted = polygons.map((polygon) => {
+    const bounds = ringBounds(polygon[0]);
+    return { polygon, bounds, weight: Math.max(0.000001, (bounds[2] - bounds[0]) * (bounds[3] - bounds[1])) };
+  });
+  const sum = weighted.reduce((acc, item) => acc + item.weight, 0);
+  for (let attempt = 0; attempt < 700; attempt += 1) {
+    let target = random() * sum;
+    const selected = weighted.find((item) => (target -= item.weight) <= 0) || weighted[0];
+    const [minX, minY, maxX, maxY] = selected.bounds;
+    const point = [minX + random() * (maxX - minX), minY + random() * (maxY - minY)];
+    if (pointInRing(point, selected.polygon[0]) && !selected.polygon.slice(1).some((hole) => pointInRing(point, hole))) return point;
+  }
+  const center = feature.properties.center || feature.properties.centroid;
+  return center ? center.map(Number) : weighted[0].polygon[0][0];
+}
+
+function haversine(a, b) {
+  const rad = Math.PI / 180;
+  const dLat = (b[1] - a[1]) * rad;
+  const dLon = (b[0] - a[0]) * rad;
+  const lat1 = a[1] * rad;
+  const lat2 = b[1] * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+function getClusterName(district, solution) {
+  const central = ["荔湾区", "越秀区", "海珠区", "天河区", "白云区"];
+  if (solution === "solution1") {
+    if (central.includes(district)) return "中心城区";
+    if (["黄埔区", "增城区"].includes(district)) return "东部增长极";
+    if (["花都区", "从化区"].includes(district)) return "北部生态带";
+    return "南部湾区";
+  }
+  if (solution === "solution2") {
+    if (["荔湾区", "越秀区", "白云区"].includes(district)) return "中心西片";
+    if (["海珠区", "天河区"].includes(district)) return "中心东片";
+    if (["黄埔区", "增城区"].includes(district)) return "东部产业带";
+    if (["花都区", "从化区"].includes(district)) return "北部发展带";
+    return "南部创新带";
+  }
+  if (["荔湾区", "越秀区", "海珠区"].includes(district)) return "中心西片";
+  if (["天河区", "黄埔区", "增城区"].includes(district)) return "东部增长极";
+  if (["白云区", "花都区", "从化区"].includes(district)) return "北部发展带";
+  return "南部湾区";
+}
+
+function generateDataset(context) {
+  const key = `${context.version}|${context.snapshot}|${context.solution}`;
+  if (state.dataCache.has(key)) return state.dataCache.get(key);
+  const random = createRandom(key);
+  const versionBoost = context.version === "gz-expansion" ? 1.04 : 1;
+  const snapshotBoost = context.snapshot === "output2" ? 1.018 : 1;
+  const solutionIndex = Number(context.solution.replace("solution", "")) || 1;
+  const districts = state.geojson.features.map((feature, index) => {
+    const name = feature.properties.name;
+    return {
+      id: String(feature.properties.adcode), type: "polygon", name, feature, index,
+      ...POPULATION_2024[name], cluster: getClusterName(name, context.solution),
+      category: POPULATION_2024[name].density > 15000 ? "dense_urban" : POPULATION_2024[name].density > 4000 ? "urban" : POPULATION_2024[name].density > 1200 ? "suburban" : "rural"
+    };
+  });
+
+  const businesses = [];
+  const existingRooms = [];
+  const newRooms = [];
+  districts.forEach((district) => {
+    const feature = district.feature;
+    const businessCount = Math.max(22, Math.round(district.population * versionBoost * snapshotBoost));
+    const roomCount = Math.max(2, Math.round(district.population / 38 + Math.sqrt(district.density) / 55));
+    const densityFactor = Math.min(1, district.density / 30000);
+    for (let i = 0; i < businessCount; i += 1) {
+      const coord = samplePoint(feature, random);
+      const typeRoll = random();
+      const type = typeRoll < 0.72 ? "home" : typeRoll < 0.94 ? "enterprises" : "base_station";
+      const users = type === "home" ? Math.round(6 + random() * (90 + densityFactor * 280)) : type === "enterprises" ? Math.round(1 + random() * 180) : Math.round(1 + random() * 16);
+      businesses.push({
+        id: `SAP-${district.id}-${String(i + 1).padStart(4, "0")}`, type: "business", name: `${district.name}${type === "home" ? "家庭" : type === "enterprises" ? "企业" : "基站"}业务-${i + 1}`,
+        coord, district: district.name, cluster: district.cluster, businessType: type, users, zoneId: district.id
+      });
+    }
+    for (let i = 0; i < roomCount; i += 1) {
+      existingRooms.push({
+        id: `CO-${district.id}-${String(i + 1).padStart(3, "0")}`, type: "room", roomKind: "existing", name: `${district.name}汇聚机房-${i + 1}`,
+        coord: samplePoint(feature, random), district: district.name, cluster: district.cluster, level: i % 4 === 0 ? "Common Agg" : "Service Agg",
+        propertyRight: random() > 0.32 ? "self_owned" : "rented", baseCapacity: 108 + (i % 3) * 36, homeCapacity: 25000 + (i % 3) * 7500, enterCapacity: 48 + (i % 2) * 48,
+        loads: { TOB: 0.28 + random() * 0.68, TOH: 0.34 + random() * 0.61, TOC: 0.3 + random() * 0.65 }
+      });
+    }
+    const newCountBase = district.density > 15000 ? 2 : district.population > 180 ? 2 : 1;
+    const newCount = Math.max(0, newCountBase + (solutionIndex === 1 ? 1 : solutionIndex === 3 ? -1 : 0) + (context.version === "gz-expansion" ? 1 : 0));
+    for (let i = 0; i < newCount; i += 1) {
+      newRooms.push({
+        id: `NEW-CO-${district.id}-${solutionIndex}-${i + 1}`, type: "room", roomKind: "new", name: `${district.name}新增综合机房-${i + 1}`,
+        coord: samplePoint(feature, random), district: district.name, cluster: district.cluster, level: i % 2 ? "Common Agg" : "Service Agg", propertyRight: "self_owned",
+        cost: i % 2 ? 105000 : 60000, baseCapacity: 144, homeCapacity: 40000, enterCapacity: 96,
+        loads: { TOB: 0.22 + random() * 0.55, TOH: 0.25 + random() * 0.58, TOC: 0.2 + random() * 0.6 }
+      });
+    }
+  });
+
+  const rooms = existingRooms.concat(newRooms);
+  const roomByDistrict = Object.groupBy ? Object.groupBy(rooms, (room) => room.district) : rooms.reduce((acc, room) => ((acc[room.district] ||= []).push(room), acc), {});
+  const links = [];
+  let unconverged = 0;
+  let abnormal = 0;
+  businesses.forEach((business, index) => {
+    const candidates = roomByDistrict[business.district] || rooms;
+    let sink = candidates.reduce((best, room) => {
+      const distance = haversine(business.coord, room.coord);
+      return !best || distance < best.distance ? { room, distance } : best;
+    }, null);
+    if (random() < 0.07 && candidates.length > 2) {
+      const alternative = candidates[Math.floor(random() * candidates.length)];
+      sink = { room: alternative, distance: haversine(business.coord, alternative.coord) };
+    }
+    const unconvRate = 0.062 - solutionIndex * 0.009 + (context.snapshot === "output2" ? -0.007 : 0) + (context.version === "gz-expansion" ? -0.006 : 0);
+    if (random() < unconvRate) {
+      business.status = "unconverged";
+      business.reason = random() > 0.5 ? "超过最大收敛距离" : "目标机房容量不足";
+      unconverged += 1;
+      return;
+    }
+    if (index % 397 === 0) {
+      business.status = "abnormal";
+      business.reason = "演示：目标机房坐标关联异常";
+      abnormal += 1;
+      return;
+    }
+    business.status = "converged";
+    business.sinkId = sink.room.id;
+    business.distance = sink.distance;
+    links.push({ id: `LINK-${business.id}`, type: "link", source: business, sink: sink.room, distance: sink.distance, district: business.district, cluster: business.cluster, businessType: business.businessType });
+  });
+
+  rooms.forEach((room) => {
+    const related = links.filter((link) => link.sink.id === room.id);
+    room.relatedCount = related.length;
+    room.avgDistance = related.length ? related.reduce((sum, item) => sum + item.distance, 0) / related.length : 0;
+    room.maxDistance = related.length ? Math.max(...related.map((item) => item.distance)) : 0;
+  });
+
+  const averageDistance = links.length ? links.reduce((sum, link) => sum + link.distance, 0) / links.length : 0;
+  const baseCost = newRooms.reduce((sum, room) => sum + room.cost, 0) + links.reduce((sum, link) => sum + link.distance * 4.8, 0);
+  const siteSelectCost = Math.round(baseCost * (1 + (3 - solutionIndex) * 0.035));
+  const dataset = {
+    key, context: { ...context }, districts, businesses, existingRooms, newRooms, rooms, links,
+    metrics: { rooms: rooms.length, existingRooms: existingRooms.length, newRooms: newRooms.length, businesses: businesses.length, converged: links.length, unconverged, abnormal, averageDistance, siteSelectCost }
+  };
+  state.dataCache.set(key, dataset);
+  return dataset;
+}
+
+function formatNumber(value, digits = 0) {
+  return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(value);
+}
+
+function formatDistance(meters) {
+  if (!Number.isFinite(meters)) return "无数据";
+  return meters >= 1000 ? `${formatNumber(meters / 1000, 2)} km` : `${formatNumber(meters, 0)} m`;
+}
+
+function currentDataset() { return generateDataset(state.current); }
+
+class MapView {
+  constructor(canvas, dataProvider, tooltip = null) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d", { alpha: true });
+    this.dataProvider = dataProvider;
+    this.tooltip = tooltip;
+    this.center = [113.45, 23.22];
+    this.zoom = 1;
+    this.dragging = false;
+    this.dragStart = null;
+    this.centerStart = null;
+    this.hovered = null;
+    this.selected = null;
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(canvas);
+    this.bindEvents();
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.max(1, Math.round(rect.width * ratio));
+    this.canvas.height = Math.max(1, Math.round(rect.height * ratio));
+    this.ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    this.width = rect.width;
+    this.height = rect.height;
+    this.draw();
+  }
+
+  bindEvents() {
+    this.canvas.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const oldZoom = this.zoom;
+      this.zoom = Math.max(0.7, Math.min(14, this.zoom * (event.deltaY < 0 ? 1.17 : 0.86)));
+      const rect = this.canvas.getBoundingClientRect();
+      const cursor = [event.clientX - rect.left, event.clientY - rect.top];
+      const before = this.screenToWorld(cursor, oldZoom);
+      const after = this.screenToWorld(cursor, this.zoom);
+      this.center[0] += before[0] - after[0];
+      this.center[1] += before[1] - after[1];
+      this.draw();
+      this.syncPeer();
+    }, { passive: false });
+    this.canvas.addEventListener("pointerdown", (event) => {
+      this.dragging = true;
+      this.dragStart = [event.clientX, event.clientY];
+      this.centerStart = [...this.center];
+      this.canvas.setPointerCapture(event.pointerId);
+    });
+    this.canvas.addEventListener("pointermove", (event) => {
+      const rect = this.canvas.getBoundingClientRect();
+      const local = [event.clientX - rect.left, event.clientY - rect.top];
+      const world = this.screenToWorld(local);
+      const coords = document.getElementById("cursorCoords");
+      if (coords) coords.textContent = `${world[0].toFixed(4)}°E, ${world[1].toFixed(4)}°N`;
+      if (this.dragging) {
+        const scale = this.getScale();
+        this.center = [this.centerStart[0] - (event.clientX - this.dragStart[0]) / scale, this.centerStart[1] + (event.clientY - this.dragStart[1]) / scale];
+        this.draw();
+        this.syncPeer();
+        return;
+      }
+      this.hovered = this.hitTest(local);
+      this.canvas.style.cursor = this.hovered ? "pointer" : "grab";
+      this.showTooltip(event, this.hovered);
+      this.draw();
+    });
+    this.canvas.addEventListener("pointerup", (event) => {
+      const moved = this.dragStart ? Math.hypot(event.clientX - this.dragStart[0], event.clientY - this.dragStart[1]) : 99;
+      this.dragging = false;
+      if (moved < 4) {
+        const rect = this.canvas.getBoundingClientRect();
+        const hit = this.hitTest([event.clientX - rect.left, event.clientY - rect.top]);
+        if (hit) selectObject(hit, this);
+      }
+      this.draw();
+    });
+    this.canvas.addEventListener("pointerleave", () => { this.dragging = false; this.hovered = null; this.showTooltip(null, null); this.draw(); });
+  }
+
+  showTooltip(event, object) {
+    if (!this.tooltip) return;
+    if (!object || !event) { this.tooltip.classList.add("hidden"); return; }
+    const rect = this.canvas.getBoundingClientRect();
+    this.tooltip.style.left = `${Math.min(this.width - 180, event.clientX - rect.left + 12)}px`;
+    this.tooltip.style.top = `${Math.max(10, event.clientY - rect.top - 12)}px`;
+    this.tooltip.innerHTML = `<b>${object.name}</b><span>${object.type === "business" ? `${object.businessType} · ${object.users} 用户` : object.type === "room" ? `${object.roomKind === "new" ? "新增" : "已有"}机房 · 下挂 ${object.relatedCount || 0}` : `${object.cluster} · ${formatNumber(object.density)} 人/km²`}</span>`;
+    this.tooltip.classList.remove("hidden");
+  }
+
+  syncPeer() {
+    if (!this.peer || !state.compare) return;
+    this.peer.center = [...this.center];
+    this.peer.zoom = this.zoom;
+    this.peer.draw();
+  }
+
+  getScale(zoom = this.zoom) {
+    return Math.min(this.width / 1.32, this.height / 1.52) * 0.92 * zoom;
+  }
+
+  worldToScreen(coord) {
+    const scale = this.getScale();
+    return [(coord[0] - this.center[0]) * scale + this.width / 2, (this.center[1] - coord[1]) * scale + this.height / 2];
+  }
+
+  screenToWorld(point, zoom = this.zoom) {
+    const scale = this.getScale(zoom);
+    return [(point[0] - this.width / 2) / scale + this.center[0], this.center[1] - (point[1] - this.height / 2) / scale];
+  }
+
+  fit() { this.center = [113.49, 23.23]; this.zoom = 1; this.draw(); this.syncPeer(); }
+  zoomBy(factor) { this.zoom = Math.max(0.7, Math.min(14, this.zoom * factor)); this.draw(); this.syncPeer(); }
+  focus(coord, zoom = 5.5) { this.center = [...coord]; this.zoom = Math.max(this.zoom, zoom); this.draw(); this.syncPeer(); }
+
+  drawFeature(feature) {
+    const ctx = this.ctx;
+    getRings(feature).forEach((polygon) => {
+      ctx.beginPath();
+      polygon.forEach((ring) => {
+        ring.forEach((coord, index) => {
+          const [x, y] = this.worldToScreen(coord);
+          if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.closePath();
+      });
+      ctx.fill("evenodd");
+      ctx.stroke();
+    });
+  }
+
+  isHighlighted(object) {
+    if (!state.filter) return true;
+    if (state.filter === "unconverged") return object.type === "business" && object.status === "unconverged";
+    if (state.filter === "long") return object.type === "link" && object.distance > 5000 || object.type === "business" && object.distance > 5000;
+    if (state.filter === "enterprise") return object.businessType === "enterprises";
+    if (state.filter === "newroom") return object.type === "room" && object.roomKind === "new";
+    if (state.filter === "highvalue") return object.type === "business" && object.users >= 100;
+    return true;
+  }
+
+  draw() {
+    if (!this.width || !this.height || !state.geojson) return;
+    const ctx = this.ctx;
+    const data = this.dataProvider();
+    ctx.clearRect(0, 0, this.width, this.height);
+    this.drawGrid();
+
+    if (state.layers.polygons) {
+      data.districts.forEach((district) => {
+        const active = this.isHighlighted(district);
+        const color = CLUSTER_COLORS[district.cluster] || DISTRICT_COLORS[district.index % DISTRICT_COLORS.length];
+        ctx.fillStyle = hexToRgba(color, state.opacity.polygons * (active ? 0.42 : 0.08));
+        ctx.strokeStyle = hexToRgba(color, active ? 0.82 : 0.2);
+        ctx.lineWidth = this.hovered === district || this.selected === district ? 2.2 : 0.8;
+        this.drawFeature(district.feature);
+        const center = district.feature.properties.center;
+        if (center && this.zoom > 0.75) {
+          const [x, y] = this.worldToScreen(center);
+          ctx.textAlign = "center";
+          ctx.fillStyle = "rgba(224,240,245,.80)";
+          ctx.font = `${this.zoom > 2 ? 11 : 9}px Microsoft YaHei UI`;
+          ctx.fillText(district.name, x, y);
+          if (this.zoom > 1.35) {
+            ctx.fillStyle = "rgba(149,178,192,.62)";
+            ctx.font = "8px Microsoft YaHei UI";
+            ctx.fillText(`${formatNumber(district.density)} 人/km²`, x, y + 12);
+          }
+        }
+      });
+    }
+
+    if (state.layers.links && this.zoom > 0.78) {
+      ctx.lineCap = "round";
+      data.links.forEach((link) => {
+        const active = this.isHighlighted(link);
+        const related = this.selected && (this.selected === link || this.selected === link.source || this.selected === link.sink);
+        const [x1, y1] = this.worldToScreen(link.source.coord);
+        const [x2, y2] = this.worldToScreen(link.sink.coord);
+        if ((x1 < -50 && x2 < -50) || (x1 > this.width + 50 && x2 > this.width + 50) || (y1 < -50 && y2 < -50) || (y1 > this.height + 50 && y2 > this.height + 50)) return;
+        const customLong = link.distance > 5000;
+        ctx.strokeStyle = customLong ? `rgba(255,107,125,${active ? Math.max(state.opacity.links, .38) : .025})` : `rgba(81,154,185,${active ? state.opacity.links : .018})`;
+        ctx.lineWidth = related ? 2.2 : customLong ? 0.9 : 0.48;
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      });
+    }
+
+    if (state.layers.business) {
+      data.businesses.forEach((point) => {
+        const [x, y] = this.worldToScreen(point.coord);
+        if (x < -8 || y < -8 || x > this.width + 8 || y > this.height + 8) return;
+        const active = this.isHighlighted(point);
+        const selected = this.selected === point || this.hovered === point;
+        let color = point.businessType === "home" ? "#42d1ca" : point.businessType === "enterprises" ? "#ffac66" : "#ac8afa";
+        if (point.status === "unconverged") color = "#ff7385";
+        if (point.status === "abnormal") color = "#f1d363";
+        if (state.customRules.length && point.businessType === "enterprises" && point.users >= 100) color = state.customRules.at(-1).color;
+        ctx.globalAlpha = state.opacity.business * (active ? 1 : 0.08);
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(x, y, selected ? 4.6 : this.zoom > 3 ? 2.8 : 1.65, 0, Math.PI * 2); ctx.fill();
+        if (selected) { ctx.strokeStyle = "#f4fbff"; ctx.lineWidth = 1.2; ctx.stroke(); }
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    const drawRoom = (room, isNew) => {
+      const [x, y] = this.worldToScreen(room.coord);
+      if (x < -10 || y < -10 || x > this.width + 10 || y > this.height + 10) return;
+      const active = this.isHighlighted(room);
+      const selected = this.selected === room || this.hovered === room;
+      const size = selected ? 7 : 5;
+      ctx.globalAlpha = (isNew ? state.opacity.newRooms : state.opacity.existingRooms) * (active ? 1 : 0.1);
+      ctx.fillStyle = isNew ? "#ffad66" : "#b092ff";
+      ctx.strokeStyle = isNew ? "#ffe0c2" : "#eee7ff";
+      ctx.lineWidth = selected ? 1.7 : 0.8;
+      ctx.beginPath();
+      if (isNew) {
+        for (let i = 0; i < 8; i += 1) {
+          const radius = i % 2 === 0 ? size : size * 0.42;
+          const angle = -Math.PI / 2 + i * Math.PI / 4;
+          const px = x + Math.cos(angle) * radius, py = y + Math.sin(angle) * radius;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+      } else {
+        ctx.moveTo(x, y - size); ctx.lineTo(x + size, y); ctx.lineTo(x, y + size); ctx.lineTo(x - size, y);
+      }
+      ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.globalAlpha = 1;
+    };
+    if (state.layers.existingRooms) data.existingRooms.forEach((room) => drawRoom(room, false));
+    if (state.layers.newRooms) data.newRooms.forEach((room) => drawRoom(room, true));
+  }
+
+  drawGrid() {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = "rgba(83,127,148,.055)";
+    ctx.lineWidth = 1;
+    const step = this.zoom > 3 ? 0.1 : this.zoom > 1.4 ? 0.25 : 0.5;
+    for (let lon = 112.5; lon < 115; lon += step) {
+      const [x] = this.worldToScreen([lon, this.center[1]]);
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, this.height); ctx.stroke();
+    }
+    for (let lat = 22; lat < 25; lat += step) {
+      const [, y] = this.worldToScreen([this.center[0], lat]);
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(this.width, y); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  hitTest(point) {
+    const data = this.dataProvider();
+    const threshold = 9;
+    const points = [];
+    if (state.layers.newRooms) points.push(...data.newRooms);
+    if (state.layers.existingRooms) points.push(...data.existingRooms);
+    if (state.layers.business && this.zoom > 1.1) points.push(...data.businesses);
+    let closest = null;
+    let closestDistance = threshold;
+    points.forEach((object) => {
+      const [x, y] = this.worldToScreen(object.coord);
+      const distance = Math.hypot(point[0] - x, point[1] - y);
+      if (distance < closestDistance) { closest = object; closestDistance = distance; }
+    });
+    if (closest) return closest;
+    if (state.layers.polygons) {
+      const world = this.screenToWorld(point);
+      return data.districts.find((district) => pointInFeature(world, district.feature)) || null;
+    }
+    return null;
+  }
+}
+
+function hexToRgba(hex, alpha) {
+  const normalized = hex.replace("#", "");
+  const number = parseInt(normalized.length === 3 ? normalized.split("").map((char) => char + char).join("") : normalized, 16);
+  return `rgba(${(number >> 16) & 255},${(number >> 8) & 255},${number & 255},${alpha})`;
+}
+
+let mainMap;
+let leftCompareMap;
+let rightCompareMap;
+
+function populateSelectors() {
+  const versionSelect = document.getElementById("versionSelect");
+  versionSelect.innerHTML = catalog.map((item) => `<option value="${item.id}">${item.name}</option>`).join("");
+  versionSelect.value = state.current.version;
+  updateSnapshotAndSolutionOptions();
+}
+
+function updateSnapshotAndSolutionOptions() {
+  const item = catalog.find((entry) => entry.id === state.current.version);
+  const snapshot = document.getElementById("snapshotSelect");
+  const solution = document.getElementById("solutionSelect");
+  snapshot.innerHTML = item.snapshots.map((name) => `<option value="${name}">${name === "output" ? "输出快照 · 首次计算" : `输出快照 · ${name}`}</option>`).join("");
+  if (!item.snapshots.includes(state.current.snapshot)) state.current.snapshot = item.snapshots[0];
+  snapshot.value = state.current.snapshot;
+  solution.innerHTML = item.solutions.map((name, index) => `<option value="${name}">方案 ${index + 1} · ${["覆盖优先", "成本平衡", "负载均衡"][index]}</option>`).join("");
+  if (!item.solutions.includes(state.current.solution)) state.current.solution = item.solutions[0];
+  solution.value = state.current.solution;
+  populateCompareSelectors();
+}
+
+function populateCompareSelectors() {
+  ["Left", "Right"].forEach((side) => {
+    const versionElement = document.getElementById(`compare${side}Version`);
+    const snapshotElement = document.getElementById(`compare${side}Snapshot`);
+    const solutionElement = document.getElementById(`compare${side}Solution`);
+    versionElement.innerHTML = catalog.map((item) => `<option value="${item.id}">${item.name.replace("广州综区规划", "")}</option>`).join("");
+    const version = side === "Left" ? state.current.version : (versionElement.value || state.current.version);
+    versionElement.value = version;
+    const item = catalog.find((entry) => entry.id === version);
+    snapshotElement.innerHTML = item.snapshots.map((name) => `<option value="${name}">${name}</option>`).join("");
+    solutionElement.innerHTML = item.solutions.map((name, index) => `<option value="${name}">方案 ${index + 1}</option>`).join("");
+    snapshotElement.value = side === "Left" && item.snapshots.includes(state.current.snapshot) ? state.current.snapshot : item.snapshots[0];
+    solutionElement.value = side === "Left" ? state.current.solution : (state.current.solution === "solution1" ? "solution2" : "solution1");
+  });
+}
+
+function renderKpis(dataset = currentDataset()) {
+  const metrics = dataset.metrics;
+  const cards = [
+    ["机房总数", formatNumber(metrics.rooms), "个", ""], ["新增机房", formatNumber(metrics.newRooms), "个", ""], ["业务点总数", formatNumber(metrics.businesses), "个", ""],
+    ["已收敛", formatNumber(metrics.converged), "个", ""], ["未收敛", formatNumber(metrics.unconverged), "个", "warn"], ["数据异常", formatNumber(metrics.abnormal), "条", "danger"],
+    ["平均收敛距离", formatNumber(metrics.averageDistance / 1000, 2), "km", ""], ["方案总成本", `¥${formatNumber(metrics.siteSelectCost / 10000, 1)}`, "万", "cost"]
+  ];
+  document.getElementById("kpiStrip").innerHTML = cards.map(([label, value, unit, cls]) => `<article class="kpi-card ${cls}"><span>${label}</span><b>${value}</b><em>${unit}</em></article>`).join("");
+  document.getElementById("unconvergedQuick").textContent = `${metrics.unconverged} 个`;
+}
+
+function layerConfiguration(dataset) {
+  return [
+    { id: "business", name: "业务点", count: dataset.businesses.length, symbol: "point" },
+    { id: "existingRooms", name: "已有机房", count: dataset.existingRooms.length, symbol: "room" },
+    { id: "newRooms", name: "新增机房", count: dataset.newRooms.length, symbol: "newroom" },
+    { id: "links", name: "收敛链路", count: dataset.links.length, symbol: "link" },
+    { id: "polygons", name: "行政区 Polygon", count: dataset.districts.length, symbol: "polygon" }
+  ];
+}
+
+function renderLayers() {
+  const dataset = currentDataset();
+  document.getElementById("layerList").innerHTML = layerConfiguration(dataset).map((layer) => `
+    <div class="layer-item">
+      <div class="layer-main"><span class="layer-symbol ${layer.symbol}"></span><div class="layer-name"><b>${layer.name}</b><span>${formatNumber(layer.count)} 个对象</span></div><button class="toggle ${state.layers[layer.id] ? "on" : ""}" data-layer="${layer.id}"></button></div>
+      <div class="opacity-control"><span>透明度</span><input type="range" min="0" max="100" value="${Math.round(state.opacity[layer.id] * 100)}" data-opacity="${layer.id}"><em>${Math.round(state.opacity[layer.id] * 100)}%</em></div>
+    </div>`).join("");
+  document.querySelectorAll("[data-layer]").forEach((button) => button.addEventListener("click", () => {
+    const key = button.dataset.layer; state.layers[key] = !state.layers[key]; button.classList.toggle("on", state.layers[key]); redrawMaps(); renderLegend();
+  }));
+  document.querySelectorAll("[data-opacity]").forEach((input) => input.addEventListener("input", () => {
+    state.opacity[input.dataset.opacity] = Number(input.value) / 100; input.nextElementSibling.textContent = `${input.value}%`; redrawMaps();
+  }));
+  renderLegend();
+}
+
+function renderLegend() {
+  const data = currentDataset();
+  const rows = [];
+  if (state.layers.business) rows.push(["#42d1ca", "家庭业务", data.businesses.filter((item) => item.businessType === "home").length], ["#ffac66", "企业业务", data.businesses.filter((item) => item.businessType === "enterprises").length], ["#ac8afa", "基站业务", data.businesses.filter((item) => item.businessType === "base_station").length], ["#ff7385", "未收敛", data.metrics.unconverged]);
+  if (state.layers.existingRooms) rows.push(["#b092ff", "已有机房", data.existingRooms.length]);
+  if (state.layers.newRooms) rows.push(["#ffad66", "新增机房", data.newRooms.length]);
+  if (state.layers.polygons) [...new Set(data.districts.map((item) => item.cluster))].forEach((cluster) => rows.push([CLUSTER_COLORS[cluster], cluster, data.districts.filter((item) => item.cluster === cluster).length]));
+  document.getElementById("legendContent").innerHTML = rows.map(([color, name, count]) => `<div class="legend-row"><i style="background:${color}"></i><span>${name}</span><small>${count}</small></div>`).join("");
+}
+
+function renderStyleRules() {
+  const rules = [...STYLE_DEFAULTS[state.styleType], ...state.customRules.filter((rule) => rule.type === state.styleType)];
+  document.getElementById("styleRuleList").innerHTML = rules.map((rule, index) => `<div class="style-rule"><div class="style-rule-head"><span class="style-swatch" style="background:${rule.color}"></span><b>${rule.name}</b><button class="toggle ${rule.enabled !== false ? "on" : ""}" data-rule="${index}"></button></div><p>${rule.condition}</p></div>`).join("");
+}
+
+function renderDatasetCards() {
+  document.getElementById("datasetCards").innerHTML = catalog.map((item, index) => {
+    const data = generateDataset({ version: item.id, snapshot: item.snapshots[0], solution: item.solutions[0] });
+    return `<article class="dataset-card"><div class="dataset-card-head"><div><h3>${item.name}</h3><p>${item.note}</p></div><span class="state-pill ${index ? "warn" : ""}">${item.status}</span></div><div class="dataset-card-metrics"><div><span>Polygon</span><b>11</b></div><div><span>业务点</span><b>${formatNumber(data.metrics.businesses)}</b></div><div><span>快照</span><b>${item.snapshots.length}</b></div><div><span>方案</span><b>${item.snapshots.length * item.solutions.length}</b></div></div><div class="dataset-card-foot"><small>${item.created} · ${item.size}</small><button class="mini-btn">解析报告</button><button class="btn btn-primary enter-dataset" data-version="${item.id}">进入地图</button></div></article>`;
+  }).join("");
+  document.querySelectorAll(".enter-dataset").forEach((button) => button.addEventListener("click", () => {
+    state.current.version = button.dataset.version; document.getElementById("versionSelect").value = state.current.version; updateSnapshotAndSolutionOptions(); switchView("workspace"); refreshContext();
+  }));
+}
+
+function refreshContext() {
+  const dataset = currentDataset();
+  renderKpis(dataset); renderLayers(); renderStyleRules();
+  const catalogItem = catalog.find((item) => item.id === state.current.version);
+  document.getElementById("singleMapLabel").textContent = `${catalogItem.name} · ${state.current.snapshot} · ${state.current.solution}`;
+  state.selected = null;
+  if (mainMap) { mainMap.selected = null; mainMap.draw(); }
+  document.getElementById("detailDrawer").classList.add("closed");
+  updateCompare();
+}
+
+function redrawMaps() {
+  [mainMap, leftCompareMap, rightCompareMap].forEach((map) => map && map.draw());
+}
+
+function objectCoord(object) {
+  if (object.coord) return object.coord;
+  if (object.feature?.properties?.center) return object.feature.properties.center;
+  if (object.source && object.sink) return [(object.source.coord[0] + object.sink.coord[0]) / 2, (object.source.coord[1] + object.sink.coord[1]) / 2];
+  return null;
+}
+
+function selectObject(object, map = mainMap) {
+  state.selected = object;
+  map.selected = object;
+  renderDetail(object);
+  redrawMaps();
+}
+
+function renderDetail(object) {
+  const drawer = document.getElementById("detailDrawer");
+  drawer.classList.remove("closed");
+  const labels = { business: "业务点", room: object.roomKind === "new" ? "新增机房" : "已有机房", polygon: "Polygon", link: "收敛链路" };
+  document.getElementById("detailType").textContent = labels[object.type] || "对象";
+  document.getElementById("detailTitle").textContent = object.name || object.id;
+  document.getElementById("detailSubtitle").textContent = `${object.id} · ${object.district || object.name}`;
+  let body = "";
+  if (object.type === "business") {
+    body = detailSection("基础属性", [["业务类型", object.businessType], ["用户数量", object.users], ["所属行政区", object.district], ["规划 Cluster", object.cluster], ["经度", object.coord[0].toFixed(6)], ["纬度", object.coord[1].toFixed(6)]]) +
+      detailSection("收敛结果", [["状态", object.status === "converged" ? "已收敛" : object.status === "unconverged" ? "未收敛" : "数据异常"], ["目标机房", object.sinkId || "无"], ["收敛距离", formatDistance(object.distance)], ["原因", object.reason || "—"]]);
+  } else if (object.type === "room") {
+    body = detailSection("机房概览", [["机房类型", object.roomKind === "new" ? "新增机房" : "已有机房"], ["机房级别", object.level], ["产权", object.propertyRight], ["下挂业务", object.relatedCount || 0], ["平均距离", formatDistance(object.avgDistance)], ["最大距离", formatDistance(object.maxDistance)]]) +
+      `<section class="detail-section"><h3>承载率（演示）</h3>${Object.entries(object.loads).map(([key, value]) => `<div class="load-row"><div class="load-row-head"><span>${key} 当前承载率</span><b>${formatNumber(value * 100, 1)}%</b></div><div class="load-bar"><i style="width:${Math.min(100, value * 100)}%"></i></div></div>`).join("")}</section>` +
+      detailSection("容量属性", [["基础容量", object.baseCapacity], ["家庭容量", formatNumber(object.homeCapacity)], ["企业容量", object.enterCapacity], ["建设成本", object.cost ? `¥${formatNumber(object.cost)}` : "已有资源"]]);
+  } else if (object.type === "polygon") {
+    body = detailSection("区域属性", [["行政区", object.name], ["行政代码", object.id], ["规划 Cluster", object.cluster], ["区域类别", object.category], ["面积", `${formatNumber(object.area, 2)} km²`], ["常住人口", `${formatNumber(object.population, 2)} 万`], ["人口密度", `${formatNumber(object.density)} 人/km²`], ["数据口径", "2024 年"]]);
+  } else if (object.type === "link") {
+    body = detailSection("分配关系", [["源业务点", object.source.id], ["目标机房", object.sink.id], ["收敛距离", formatDistance(object.distance)], ["业务类型", object.businessType], ["行政区", object.district], ["规划 Cluster", object.cluster]]);
+  }
+  document.getElementById("detailBody").innerHTML = body;
+}
+
+function detailSection(title, cells) {
+  return `<section class="detail-section"><h3>${title}</h3><div class="detail-grid">${cells.map(([label, value]) => `<div class="detail-cell"><span>${label}</span><b>${value ?? "无数据"}</b></div>`).join("")}</div></section>`;
+}
+
+function performSearch(query) {
+  const container = document.getElementById("searchResults");
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) { container.className = "search-results empty-state-small"; container.innerHTML = '<div class="empty-icon">⌕</div><p>输入关键词开始搜索</p><span>支持模糊匹配对象名称与 ID</span>'; return; }
+  const data = currentDataset();
+  let objects = [...data.rooms, ...data.businesses, ...data.districts];
+  if (normalized === "未收敛") objects = data.businesses.filter((item) => item.status === "unconverged");
+  else objects = objects.filter((item) => `${item.name} ${item.id} ${item.cluster || ""}`.toLowerCase().includes(normalized));
+  const results = objects.slice(0, 30);
+  container.className = "search-results";
+  container.innerHTML = results.length ? results.map((item, index) => `<button class="search-result" data-result="${index}"><b>${item.name}</b><span>${item.type === "room" ? "机房" : item.type === "business" ? "业务点" : "Polygon"} · ${item.id}</span></button>`).join("") : '<div class="empty-state-small"><p>未找到匹配对象</p><span>尝试更短的名称或 ID</span></div>';
+  container.querySelectorAll("[data-result]").forEach((button) => button.addEventListener("click", () => {
+    const item = results[Number(button.dataset.result)]; const coord = objectCoord(item); selectObject(item); if (coord) mainMap.focus(coord, item.type === "polygon" ? 2.6 : 7);
+  }));
+}
+
+function setFilter(filter) {
+  state.filter = state.filter === filter ? null : filter;
+  document.querySelectorAll(".quick-filter").forEach((button) => button.classList.toggle("active", button.dataset.filter === state.filter));
+  const labels = { unconverged: "未收敛业务点", long: "收敛距离 > 5 km", enterprise: "企业业务", newroom: "新增机房", highvalue: "USER_NUMBER ≥ 100" };
+  document.getElementById("activeFilterSummary").textContent = state.filter ? `当前筛选：${labels[state.filter]}` : "当前未启用筛选";
+  redrawMaps();
+}
+
+function updateCompare() {
+  if (!state.compare || !leftCompareMap || !rightCompareMap) return;
+  const contextFor = (side) => ({
+    version: document.getElementById(`compare${side}Version`).value,
+    snapshot: document.getElementById(`compare${side}Snapshot`).value,
+    solution: document.getElementById(`compare${side}Solution`).value
+  });
+  leftCompareMap.dataProvider = () => generateDataset(contextFor("Left"));
+  rightCompareMap.dataProvider = () => generateDataset(contextFor("Right"));
+  leftCompareMap.draw(); rightCompareMap.draw();
+  const left = leftCompareMap.dataProvider().metrics;
+  const right = rightCompareMap.dataProvider().metrics;
+  const metrics = [
+    ["未收敛", left.unconverged, right.unconverged, right.unconverged - left.unconverged, true],
+    ["平均距离", left.averageDistance / 1000, right.averageDistance / 1000, (right.averageDistance - left.averageDistance) / 1000, true],
+    ["总成本（万）", left.siteSelectCost / 10000, right.siteSelectCost / 10000, (right.siteSelectCost - left.siteSelectCost) / 10000, true]
+  ];
+  document.getElementById("compareMetrics").innerHTML = metrics.map(([label, a, b, delta, lower]) => `<div class="compare-metric"><span>${label}</span><b>${formatNumber(a, 1)} → ${formatNumber(b, 1)} <em class="${lower && delta > 0 ? "bad" : ""}">${delta > 0 ? "+" : ""}${formatNumber(delta, 1)}</em></b></div>`).join("");
+}
+
+function toggleCompare() {
+  state.compare = !state.compare;
+  document.getElementById("singleMapPanel").classList.toggle("hidden", state.compare);
+  document.getElementById("comparePanel").classList.toggle("hidden", !state.compare);
+  document.getElementById("compareToggle").classList.toggle("btn-primary", state.compare);
+  document.getElementById("compareToggle").classList.toggle("btn-ghost", !state.compare);
+  requestAnimationFrame(() => { if (state.compare) { leftCompareMap.resize(); rightCompareMap.resize(); updateCompare(); } else mainMap.resize(); });
+}
+
+function switchView(view) {
+  document.getElementById("workspaceView").classList.toggle("hidden", view !== "workspace");
+  document.getElementById("datasetsView").classList.toggle("hidden", view !== "datasets");
+  document.querySelectorAll(".mode-btn").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
+  if (view === "workspace") requestAnimationFrame(() => mainMap.resize());
+}
+
+function showToast(message) {
+  const toast = document.getElementById("toast"); toast.textContent = message; toast.classList.remove("hidden"); clearTimeout(showToast.timer); showToast.timer = setTimeout(() => toast.classList.add("hidden"), 2400);
+}
+
+function bindUI() {
+  document.querySelectorAll(".mode-btn").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
+  document.getElementById("versionSelect").addEventListener("change", (event) => { state.current.version = event.target.value; updateSnapshotAndSolutionOptions(); refreshContext(); });
+  document.getElementById("snapshotSelect").addEventListener("change", (event) => { state.current.snapshot = event.target.value; refreshContext(); });
+  document.getElementById("solutionSelect").addEventListener("change", (event) => { state.current.solution = event.target.value; refreshContext(); });
+  document.getElementById("compareToggle").addEventListener("click", toggleCompare);
+  ["Left", "Right"].forEach((side) => {
+    document.getElementById(`compare${side}Version`).addEventListener("change", () => {
+      const item = catalog.find((entry) => entry.id === document.getElementById(`compare${side}Version`).value);
+      document.getElementById(`compare${side}Snapshot`).innerHTML = item.snapshots.map((name) => `<option value="${name}">${name}</option>`).join("");
+      document.getElementById(`compare${side}Solution`).innerHTML = item.solutions.map((name, index) => `<option value="${name}">方案 ${index + 1}</option>`).join("");
+      updateCompare();
+    });
+    document.getElementById(`compare${side}Snapshot`).addEventListener("change", updateCompare);
+    document.getElementById(`compare${side}Solution`).addEventListener("change", updateCompare);
+  });
+  document.querySelectorAll(".panel-tab").forEach((button) => button.addEventListener("click", () => {
+    document.querySelectorAll(".panel-tab").forEach((item) => item.classList.toggle("active", item === button));
+    document.querySelectorAll(".tab-pane").forEach((pane) => pane.classList.toggle("active", pane.id === `tab-${button.dataset.tab}`));
+  }));
+  document.querySelectorAll(".style-type-switch button").forEach((button) => button.addEventListener("click", () => {
+    state.styleType = button.dataset.styleType; document.querySelectorAll(".style-type-switch button").forEach((item) => item.classList.toggle("active", item === button)); renderStyleRules();
+  }));
+  document.getElementById("searchInput").addEventListener("input", (event) => performSearch(event.target.value));
+  document.querySelectorAll("[data-search]").forEach((button) => button.addEventListener("click", () => { document.getElementById("searchInput").value = button.dataset.search; performSearch(button.dataset.search); }));
+  document.querySelectorAll(".quick-filter").forEach((button) => button.addEventListener("click", () => setFilter(button.dataset.filter)));
+  document.getElementById("clearFilters").addEventListener("click", () => setFilter(null));
+  document.getElementById("applyDemoFilter").addEventListener("click", () => setFilter("highvalue"));
+  document.getElementById("zoomIn").addEventListener("click", () => (state.compare ? [leftCompareMap, rightCompareMap] : [mainMap]).forEach((map) => map.zoomBy(1.25)));
+  document.getElementById("zoomOut").addEventListener("click", () => (state.compare ? [leftCompareMap, rightCompareMap] : [mainMap]).forEach((map) => map.zoomBy(0.8)));
+  ["fitBounds", "resetView"].forEach((id) => document.getElementById(id).addEventListener("click", () => (state.compare ? [leftCompareMap, rightCompareMap] : [mainMap]).forEach((map) => map.fit())));
+  document.getElementById("toggleLines").addEventListener("click", (event) => { state.layers.links = !state.layers.links; event.currentTarget.classList.toggle("active", state.layers.links); renderLayers(); redrawMaps(); });
+  document.getElementById("closeDrawer").addEventListener("click", () => { document.getElementById("detailDrawer").classList.add("closed"); state.selected = null; [mainMap,leftCompareMap,rightCompareMap].forEach((map) => { if (map) map.selected = null; }); redrawMaps(); });
+  document.getElementById("focusObject").addEventListener("click", () => { const coord = objectCoord(state.selected); if (coord) mainMap.focus(coord, state.selected.type === "polygon" ? 2.8 : 7); });
+  document.getElementById("collapseLegend").addEventListener("click", (event) => { const content = document.getElementById("legendContent"); content.classList.toggle("hidden"); event.target.textContent = content.classList.contains("hidden") ? "展开" : "收起"; });
+
+  const uploadModal = document.getElementById("uploadModal");
+  document.querySelectorAll("#openUpload,.open-upload-secondary").forEach((button) => button.addEventListener("click", () => { uploadModal.classList.remove("hidden"); resetUploadModal(); }));
+  document.querySelectorAll(".modal-close").forEach((button) => button.addEventListener("click", () => uploadModal.classList.add("hidden")));
+  document.getElementById("folderDrop").addEventListener("click", () => showToast("原型演示：已选择广州测试项目文件夹"));
+  document.getElementById("uploadNext").addEventListener("click", runUploadSimulation);
+
+  const styleModal = document.getElementById("styleModal");
+  document.getElementById("openStyleModal").addEventListener("click", () => styleModal.classList.remove("hidden"));
+  document.querySelectorAll(".style-close").forEach((button) => button.addEventListener("click", () => styleModal.classList.add("hidden")));
+  document.getElementById("ruleColor").addEventListener("input", (event) => document.getElementById("pointPreview").style.background = event.target.value);
+  document.getElementById("saveStyleRule").addEventListener("click", () => {
+    state.customRules.push({ type: "point", name: document.getElementById("ruleName").value || "自定义规则", color: document.getElementById("ruleColor").value, condition: "TYPE = enterprises 且 USER_NUMBER ≥ 100", enabled: true });
+    styleModal.classList.add("hidden"); state.styleType = "point"; renderStyleRules(); redrawMaps(); showToast("样式规则已应用：命中高价值企业业务点");
+  });
+  document.getElementById("resetStyles").addEventListener("click", () => { state.customRules = []; renderStyleRules(); redrawMaps(); showToast("已恢复默认样式"); });
+}
+
+function resetUploadModal() {
+  document.querySelectorAll("#uploadModal .modal-step").forEach((step, index) => step.classList.toggle("active", index === 0));
+  document.querySelectorAll("#uploadModal .stepper div").forEach((step, index) => step.classList.toggle("active", index === 0));
+  document.getElementById("uploadNext").textContent = "开始解析";
+  document.getElementById("uploadNext").dataset.step = "1";
+  document.getElementById("parseBar").style.width = "0";
+}
+
+function runUploadSimulation() {
+  const button = document.getElementById("uploadNext");
+  if (button.dataset.step === "3") { document.getElementById("uploadModal").classList.add("hidden"); switchView("workspace"); showToast("演示版本已创建，进入 GIS 工作台"); return; }
+  document.querySelectorAll("#uploadModal .modal-step").forEach((step, index) => step.classList.toggle("active", index === 1));
+  document.querySelectorAll("#uploadModal .stepper div").forEach((step, index) => step.classList.toggle("active", index <= 1));
+  button.classList.add("hidden");
+  const statuses = [[18,"扫描 input 核心文件..."],[43,"解析 Polygon WKT 与空间范围..."],[68,"构建业务点和机房空间索引..."],[87,"解析 outputX / solutionX 收敛关系..."],[100,"生成方案指标与渲染缓存..."]];
+  statuses.forEach(([progress, text], index) => setTimeout(() => {
+    document.getElementById("parseBar").style.width = `${progress}%`; document.getElementById("parseStatus").textContent = text;
+    if (progress === 100) setTimeout(() => {
+      document.querySelectorAll("#uploadModal .modal-step").forEach((step, idx) => step.classList.toggle("active", idx === 2));
+      document.querySelectorAll("#uploadModal .stepper div").forEach((step) => step.classList.add("active"));
+      button.classList.remove("hidden"); button.textContent = "进入工作台"; button.dataset.step = "3";
+    }, 450);
+  }, index * 480));
+}
+
+async function initialize() {
+  try {
+    const response = await fetch("./data/guangzhou-districts.geojson");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    state.geojson = await response.json();
+    populateSelectors();
+    mainMap = new MapView(document.getElementById("mapCanvas"), () => currentDataset(), document.getElementById("mapTooltip"));
+    leftCompareMap = new MapView(document.getElementById("leftCompareCanvas"), () => currentDataset());
+    rightCompareMap = new MapView(document.getElementById("rightCompareCanvas"), () => generateDataset({ ...state.current, solution: "solution2" }));
+    leftCompareMap.peer = rightCompareMap;
+    rightCompareMap.peer = leftCompareMap;
+    bindUI(); renderDatasetCards(); refreshContext();
+  } catch (error) {
+    document.body.innerHTML = `<div style="padding:40px;color:#fff;font-family:sans-serif"><h2>原型数据加载失败</h2><p>${error.message}</p><p>请通过本地 HTTP 服务打开，不要直接双击 HTML 文件。</p></div>`;
+  }
+}
+
+initialize();
