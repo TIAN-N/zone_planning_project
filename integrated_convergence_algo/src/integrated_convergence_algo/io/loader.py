@@ -130,6 +130,9 @@ class ProblemDataLoader:
 
         co_names = [row.get("ROOM_NAME") or co_id for row, co_id in zip(computer_rows, co_ids)]
         co_levels = [row.get("LEVEL", "") for row in computer_rows]
+        co_longitudes = np.asarray([cls._float(row, ("LONGITUDE",), 0.0) for row in computer_rows])
+        co_latitudes = np.asarray([cls._float(row, ("LATITUDE",), 0.0) for row in computer_rows])
+        co_admin_strict = np.asarray([row.get("ADMIN_STRICT", "") for row in computer_rows], dtype=object)
         zone_id = computer_rows[0].get("ZONE_ID", "")
         co_open_cost = np.asarray(
             [cls._float(row, ("COST",), 0.0) for row in computer_rows],
@@ -156,6 +159,9 @@ class ProblemDataLoader:
         except KeyError as error:
             raise ValueError("未知业务点 TYPE: {}".format(error.args[0])) from error
         sap_names = [row.get("SAP_NAME") or sap_id for row, sap_id in zip(site_rows, sap_ids)]
+        sap_longitudes = np.asarray([cls._float(row, ("LONGITUDE",), 0.0) for row in site_rows])
+        sap_latitudes = np.asarray([cls._float(row, ("LATITUDE",), 0.0) for row in site_rows])
+        sap_admin_strict = np.asarray([row.get("ADMIN_STRICT", "") for row in site_rows], dtype=object)
         service_demand = np.zeros((5, len(site_rows)), dtype=np.float64)
         for index, (row, raw_type, sap_type) in enumerate(
             zip(site_rows, raw_types, sap_types)
@@ -219,9 +225,15 @@ class ProblemDataLoader:
             sap_ids=np.asarray(sap_ids, dtype=object),
             sap_names=np.asarray(sap_names, dtype=object),
             sap_types=np.asarray(sap_types, dtype=object),
+            sap_longitudes=sap_longitudes,
+            sap_latitudes=sap_latitudes,
+            sap_admin_strict=sap_admin_strict,
             co_ids=np.asarray(co_ids, dtype=object),
             co_names=np.asarray(co_names, dtype=object),
             co_levels=np.asarray(co_levels, dtype=object),
+            co_longitudes=co_longitudes,
+            co_latitudes=co_latitudes,
+            co_admin_strict=co_admin_strict,
             zone_id=zone_id,
             cost_matrix=cost_matrix,
             distance_matrix=distance_matrix,
@@ -345,4 +357,3 @@ class ProblemDataLoader:
 
         if len(set(values)) != len(values):
             raise ValueError("{}标识存在重复值".format(label))
-

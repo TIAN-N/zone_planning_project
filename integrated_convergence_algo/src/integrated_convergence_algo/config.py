@@ -70,7 +70,7 @@ class AlgorithmConfig:
     scarcity_alpha: float = 2.0
     scarcity_gamma: float = 2.0
     require_common_agg: bool = True
-    cbc_time_limit_seconds: float = 30.0
+    cbc_time_limit_seconds: float = 120.0
     time_budget_ms: float = 500.0
 
     @classmethod

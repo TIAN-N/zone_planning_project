@@ -26,6 +26,7 @@ class ResultWriter:
         problem: ProblemData,
         result: SolverResult,
         report: EvaluationReport,
+        prefix: str = "",
     ) -> None:
         """写出最终两个 CSV 文件。
 
@@ -34,17 +35,18 @@ class ResultWriter:
             problem: 统一问题数据。
             result: 求解结果。
             report: 已校验的评价报告。
+            prefix: 可选文件名前缀，例如 ``rca_ls_`` 或 ``cbc_``。
         """
 
         output_path = Path(output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
         cls._write_convergence(
-            output_path / cls.CONVERGENCE_FILE,
+            output_path / (prefix + cls.CONVERGENCE_FILE),
             problem,
             result,
             report,
         )
-        cls._write_statistics(output_path / cls.STATISTICS_FILE, report)
+        cls._write_statistics(output_path / (prefix + cls.STATISTICS_FILE), report)
 
     @staticmethod
     def _write_convergence(
@@ -59,8 +61,13 @@ class ResultWriter:
             "sap_id",
             "sap_name",
             "sap_type",
+            "sap_longitude",
+            "sap_latitude",
+            "Admin_strict",
             "co_id",
             "co_name",
+            "co_longitude",
+            "co_latitude",
             "converged",
             "fiber_cost",
             "candidate_rank",
@@ -76,8 +83,13 @@ class ResultWriter:
                     "sap_id": problem.sap_ids[sap_index],
                     "sap_name": problem.sap_names[sap_index],
                     "sap_type": problem.sap_types[sap_index],
+                    "sap_longitude": problem.sap_longitudes[sap_index],
+                    "sap_latitude": problem.sap_latitudes[sap_index],
+                    "Admin_strict": problem.sap_admin_strict[sap_index],
                     "co_id": problem.co_ids[co_index] if co_index >= 0 else "",
                     "co_name": problem.co_names[co_index] if co_index >= 0 else "",
+                    "co_longitude": problem.co_longitudes[co_index] if co_index >= 0 else "",
+                    "co_latitude": problem.co_latitudes[co_index] if co_index >= 0 else "",
                     "converged": int(co_index >= 0),
                     "fiber_cost": (
                         float(problem.cost_matrix[sap_index, co_index])
@@ -105,4 +117,3 @@ class ResultWriter:
             writer.writerow({"record_type": "GLOBAL", **report.global_metrics})
             for room_record in report.room_metrics:
                 writer.writerow({"record_type": "CO", **room_record})
-

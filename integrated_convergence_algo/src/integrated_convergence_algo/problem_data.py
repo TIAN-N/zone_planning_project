@@ -23,9 +23,15 @@ class ProblemData:
         sap_ids: 业务点唯一标识，形状为 ``(N,)``。
         sap_names: 业务点名称，形状为 ``(N,)``。
         sap_types: 规范化类型，仅允许 toc、toh、tob。
+        sap_longitudes: 业务点 WGS84 经度。
+        sap_latitudes: 业务点 WGS84 纬度。
+        sap_admin_strict: 业务点严格行政区关联。
         co_ids: 机房唯一标识，形状为 ``(M,)``。
         co_names: 机房名称，形状为 ``(M,)``。
         co_levels: 机房层级，形状为 ``(M,)``。
+        co_longitudes: 机房 WGS84 经度。
+        co_latitudes: 机房 WGS84 纬度。
+        co_admin_strict: 机房严格行政区关联。
         zone_id: 当前综区标识。
         cost_matrix: 光缆成本矩阵，形状为 ``(N, M)``。
         distance_matrix: 距离可达矩阵，形状为 ``(N, M)``。
@@ -41,9 +47,15 @@ class ProblemData:
     sap_ids: np.ndarray
     sap_names: np.ndarray
     sap_types: np.ndarray
+    sap_longitudes: np.ndarray
+    sap_latitudes: np.ndarray
+    sap_admin_strict: np.ndarray
     co_ids: np.ndarray
     co_names: np.ndarray
     co_levels: np.ndarray
+    co_longitudes: np.ndarray
+    co_latitudes: np.ndarray
+    co_admin_strict: np.ndarray
     zone_id: str
     cost_matrix: np.ndarray
     distance_matrix: np.ndarray
@@ -61,9 +73,15 @@ class ProblemData:
         self.sap_ids = np.asarray(self.sap_ids, dtype=object)
         self.sap_names = np.asarray(self.sap_names, dtype=object)
         self.sap_types = np.char.lower(np.asarray(self.sap_types, dtype=str))
+        self.sap_longitudes = np.asarray(self.sap_longitudes, dtype=np.float64)
+        self.sap_latitudes = np.asarray(self.sap_latitudes, dtype=np.float64)
+        self.sap_admin_strict = np.asarray(self.sap_admin_strict, dtype=object)
         self.co_ids = np.asarray(self.co_ids, dtype=object)
         self.co_names = np.asarray(self.co_names, dtype=object)
         self.co_levels = np.asarray(self.co_levels, dtype=object)
+        self.co_longitudes = np.asarray(self.co_longitudes, dtype=np.float64)
+        self.co_latitudes = np.asarray(self.co_latitudes, dtype=np.float64)
+        self.co_admin_strict = np.asarray(self.co_admin_strict, dtype=object)
         self.cost_matrix = np.asarray(self.cost_matrix, dtype=np.float64)
         self.distance_matrix = np.asarray(self.distance_matrix, dtype=bool)
         self.service_demand = np.asarray(self.service_demand, dtype=np.float64)
@@ -104,8 +122,14 @@ class ProblemData:
         expected_shapes: Tuple[Tuple[str, Tuple[int, ...]], ...] = (
             ("sap_names", (n,)),
             ("sap_types", (n,)),
+            ("sap_longitudes", (n,)),
+            ("sap_latitudes", (n,)),
+            ("sap_admin_strict", (n,)),
             ("co_names", (m,)),
             ("co_levels", (m,)),
+            ("co_longitudes", (m,)),
+            ("co_latitudes", (m,)),
+            ("co_admin_strict", (m,)),
             ("cost_matrix", (n, m)),
             ("distance_matrix", (n, m)),
             ("service_demand", (len(CAPACITY_NAMES), n)),
@@ -131,6 +155,14 @@ class ProblemData:
             raise ValueError("容量需求和机房容量不得为负数")
         if np.any(self.punish_cost < 0) or np.any(self.co_open_cost < 0):
             raise ValueError("惩罚和开启成本不得为负数")
+        if np.any((self.sap_longitudes < -180) | (self.sap_longitudes > 180)):
+            raise ValueError("业务点经度超出合法范围")
+        if np.any((self.sap_latitudes < -90) | (self.sap_latitudes > 90)):
+            raise ValueError("业务点纬度超出合法范围")
+        if np.any((self.co_longitudes < -180) | (self.co_longitudes > 180)):
+            raise ValueError("机房经度超出合法范围")
+        if np.any((self.co_latitudes < -90) | (self.co_latitudes > 90)):
+            raise ValueError("机房纬度超出合法范围")
         if np.any(np.diag(self.exclusive_matrix)):
             raise ValueError("机房不能与自身互斥")
         if not np.array_equal(self.exclusive_matrix, self.exclusive_matrix.T):
@@ -194,4 +226,3 @@ class ProblemData:
         return self.physical_feasible_matrix() & (
             self.cost_matrix < self.punish_cost[:, np.newaxis]
         )
-

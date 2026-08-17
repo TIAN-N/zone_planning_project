@@ -29,6 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="heuristic",
         help="求解器类型",
     )
+    parser.add_argument("--output-prefix", default="", help="输出文件名前缀")
     return parser
 
 
@@ -47,7 +48,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     solver = CbcSolver(config) if args.solver == "cbc" else RcaLsSolver(config)
     result = solver.solve(problem)
     report = SolutionEvaluator.evaluate(problem, result)
-    ResultWriter.write(args.output_dir, problem, result, report)
+    ResultWriter.write(args.output_dir, problem, result, report, prefix=args.output_prefix)
     print(
         "solver={solver}, status={status}, total_cost={cost:.3f}, runtime_ms={runtime:.3f}".format(
             solver=result.solver_name,
@@ -61,4 +62,3 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

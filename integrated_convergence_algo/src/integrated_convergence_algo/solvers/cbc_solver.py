@@ -168,9 +168,25 @@ class CbcSolver(ConvergenceSolver):
         )
         model.solve(solver)
         runtime_ms = (time.perf_counter() - started) * 1000.0
-        status = str(pulp.LpStatus.get(model.status, model.status))
-        if status in {"Infeasible", "Unbounded", "Undefined"}:
-            raise RuntimeError("CBC 模型没有可行解，状态为 {}".format(status))
+        model_status = str(pulp.LpStatus.get(model.status, model.status))
+        solution_status_code = int(getattr(model, "sol_status", 0))
+        solution_status = str(
+            pulp.LpSolution.get(solution_status_code, solution_status_code)
+        )
+        proven_optimal = (
+            model.status == pulp.LpStatusOptimal
+            and solution_status_code == pulp.LpSolutionOptimal
+        )
+        if model_status in {"Infeasible", "Unbounded", "Undefined"}:
+            raise RuntimeError("CBC 模型没有可行解，状态为 {}".format(model_status))
+        if not proven_optimal and solution_status_code != pulp.LpSolutionIntegerFeasible:
+            raise RuntimeError(
+                "CBC 在时间上限内未返回整数可行解，模型状态为 {}，解状态为 {}".format(
+                    model_status,
+                    solution_status,
+                )
+            )
+        status = "Optimal" if proven_optimal else "TimeLimitFeasible"
 
         open_mask = np.asarray(
             [
@@ -198,6 +214,8 @@ class CbcSolver(ConvergenceSolver):
                 ),
                 "variable_count": len(x_variables) + len(y_variables),
                 "constraint_count": len(model.constraints),
+                "model_status": model_status,
+                "solution_status": solution_status,
+                "proven_optimal": proven_optimal,
             },
         )
-

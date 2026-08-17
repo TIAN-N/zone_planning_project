@@ -11,16 +11,16 @@
 ## 快速开始
 
 ```powershell
-python scripts/generate_test_data.py --output-dir test_data/small --sap-count 60 --co-count 8 --seed 7
-$env:PYTHONPATH = "src"
-python -m integrated_convergence_algo.cli --input-dir test_data/small --output-dir output --solver heuristic
+python scripts/generate_test_data.py --output-dir dataset/test1_6_60_yuexiu_dense/input --sap-count 60 --co-count 6 --district yuexiu --ratio-2h 1
+$env:PYTHONPATH = "src;."
+python scripts/run_solver_comparison.py --input-dir dataset/test1_6_60_yuexiu_dense/input --output-dir dataset/test1_6_60_yuexiu_dense/output
+python scripts/validate_datasets.py --dataset-root dataset
 python -m unittest discover -s tests -v
 ```
 
-算法运行目录只输出：
+单算法运行输出两个文件；双求解器对比通过 `rca_ls_` 和 `cbc_` 前缀区分，并增加 `solver_comparison.csv`。`dataset/` 已加入 `.gitignore`，不会提交 Git。
 
 - `convergence_result.csv`：每个现网业务点一行；
 - `result_statistics.csv`：一行全局统计及每个机房一行负载统计。
 
 详细设计、迭代记录和测试结果见 `docs`。
-
