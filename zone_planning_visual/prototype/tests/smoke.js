@@ -39,13 +39,21 @@ async function run() {
   await page.locator("#searchResults .search-result").first().click();
   await page.waitForFunction(() => !document.querySelector("#detailDrawer").classList.contains("closed"));
   const detailTitle = await page.locator("#detailTitle").textContent();
+  await page.locator("#closeDrawer").click();
 
   await page.locator(".panel-tab[data-tab='style']").click();
+  const pointDefaultEditors = await page.locator("#baseStyleEditor .base-style-row").count();
+  await page.locator("[data-base-shape='business']").selectOption("square");
+  await page.locator("[data-base-size='business']").fill("4");
   await page.locator("#openStyleModal").click();
   await page.locator("#saveStyleRule").click();
   const customRuleVisible = await page.getByText("高价值企业业务点", { exact: true }).isVisible();
+  await page.locator("[data-style-type='line']").click();
+  await page.locator("[data-line-pattern]").selectOption("dashdot");
+  await page.locator("[data-line-width]").fill("2");
+  const linePattern = await page.locator("[data-line-pattern]").inputValue();
+  await page.screenshot({ path: path.resolve(__dirname, "../artifacts/style-controls.png"), fullPage: true });
 
-  await page.locator("#closeDrawer").click();
   await page.locator("#compareToggle").click();
   await page.waitForFunction(() => !document.querySelector("#comparePanel").classList.contains("hidden"));
   await page.screenshot({ path: path.resolve(__dirname, "../artifacts/compare.png"), fullPage: true });
@@ -54,12 +62,23 @@ async function run() {
 
   await page.locator(".mode-btn[data-view='datasets']").click();
   await page.waitForSelector("#datasetCards .dataset-card");
+  const fileTrees = await page.locator("#datasetCards .file-tree").count();
+  await page.locator(".add-output[data-version='gz-baseline']").click();
+  await page.waitForFunction(() => !document.querySelector("#dataUpdateModal").classList.contains("hidden"));
+  const outputHelp = await page.locator("#updateModeHelp").textContent();
+  await page.screenshot({ path: path.resolve(__dirname, "../artifacts/add-output.png"), fullPage: true });
+  await page.locator("#confirmDataUpdate").click();
+  await page.waitForFunction(() => document.querySelector("#dataUpdateModal").classList.contains("hidden"));
+  const output3Visible = await page.locator("#datasetCards .snapshot-row b", { hasText: "output3" }).first().isVisible();
+  await page.locator(".update-input[data-version='gz-baseline']").click();
+  const updateInputTitle = await page.locator("#dataUpdateTitle").textContent();
+  await page.locator(".data-update-close").first().click();
   await page.screenshot({ path: path.resolve(__dirname, "../artifacts/datasets.png"), fullPage: true });
   const datasetCards = await page.locator("#datasetCards .dataset-card").count();
 
-  console.log(JSON.stringify({ initial, results, detailTitle, customRuleVisible, compareMetrics, compareSelectors, datasetCards, externalRequests, errors }, null, 2));
+  console.log(JSON.stringify({ initial, results, detailTitle, pointDefaultEditors, customRuleVisible, linePattern, compareMetrics, compareSelectors, datasetCards, fileTrees, outputHelp, output3Visible, updateInputTitle, externalRequests, errors }, null, 2));
   await browser.close();
-  if (errors.length || externalRequests.length || initial.containsNaN || compareSelectors !== 6) process.exitCode = 1;
+  if (errors.length || externalRequests.length || initial.containsNaN || compareSelectors !== 6 || pointDefaultEditors !== 3 || linePattern !== "dashdot" || fileTrees !== 2 || !output3Visible || updateInputTitle !== "更新输入数据") process.exitCode = 1;
 }
 
 run().catch((error) => {

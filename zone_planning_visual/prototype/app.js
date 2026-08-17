@@ -20,6 +20,16 @@ const CLUSTER_COLORS = {
   "中心西片": "#2fc6b0", "中心东片": "#54a8e8", "东部产业带": "#e1b858", "北部发展带": "#79bd89", "南部创新带": "#c07ae5"
 };
 
+function createDefaultBaseStyles() {
+  return {
+    business: { color: "#42d1ca", shape: "circle", size: 2.2, colorOverride: false },
+    existingRooms: { color: "#b092ff", shape: "diamond", size: 5 },
+    newRooms: { color: "#ffad66", shape: "star", size: 6 },
+    links: { color: "#519ab9", width: 0.6, pattern: "solid" },
+    polygons: { strokeWidth: 0.8, fillOpacity: 0.48 }
+  };
+}
+
 const state = {
   geojson: null,
   current: { version: "gz-baseline", snapshot: "output", solution: "solution1" },
@@ -29,6 +39,7 @@ const state = {
   selected: null,
   styleType: "point",
   customRules: [],
+  baseStyles: createDefaultBaseStyles(),
   compare: false,
   dataCache: new Map()
 };
@@ -424,7 +435,8 @@ class MapView {
     if (state.layers.polygons) {
       data.districts.forEach((district) => {
         const active = this.isHighlighted(district);
-        const color = CLUSTER_COLORS[district.cluster] || DISTRICT_COLORS[district.index % DISTRICT_COLORS.length];
+        const customPolygonRule = state.customRules.filter((rule) => rule.type === "polygon").at(-1);
+        const color = customPolygonRule && district.density > 15000 ? customPolygonRule.color : CLUSTER_COLORS[district.cluster] || DISTRICT_COLORS[district.index % DISTRICT_COLORS.length];
         ctx.fillStyle = hexToRgba(color, state.opacity.polygons * (active ? 0.42 : 0.08));
         ctx.strokeStyle = hexToRgba(color, active ? 0.82 : 0.2);
         ctx.lineWidth = this.hovered === district || this.selected === district ? 2.2 : 0.8;
@@ -447,6 +459,8 @@ class MapView {
 
     if (state.layers.links && this.zoom > 0.78) {
       ctx.lineCap = "round";
+      const linkBase = state.baseStyles.links;
+      const customLinkRule = state.customRules.filter((rule) => rule.type === "line").at(-1);
       data.links.forEach((link) => {
         const active = this.isHighlighted(link);
         const related = this.selected && (this.selected === link || this.selected === link.source || this.selected === link.sink);
@@ -454,10 +468,13 @@ class MapView {
         const [x2, y2] = this.worldToScreen(link.sink.coord);
         if ((x1 < -50 && x2 < -50) || (x1 > this.width + 50 && x2 > this.width + 50) || (y1 < -50 && y2 < -50) || (y1 > this.height + 50 && y2 > this.height + 50)) return;
         const customLong = link.distance > 5000;
-        ctx.strokeStyle = customLong ? `rgba(255,107,125,${active ? Math.max(state.opacity.links, .38) : .025})` : `rgba(81,154,185,${active ? state.opacity.links : .018})`;
-        ctx.lineWidth = related ? 2.2 : customLong ? 0.9 : 0.48;
+        const linkColor = customLong && customLinkRule ? customLinkRule.color : customLong ? "#ff6b7d" : linkBase.color;
+        ctx.setLineDash(lineDash(customLong && customLinkRule ? customLinkRule.pattern : linkBase.pattern, customLong && customLinkRule ? customLinkRule.size : linkBase.width));
+        ctx.strokeStyle = hexToRgba(linkColor, active ? (customLong ? Math.max(state.opacity.links, .38) : state.opacity.links) : .025);
+        ctx.lineWidth = related ? Math.max(2.2, linkBase.width * 1.8) : customLong && customLinkRule ? customLinkRule.size : customLong ? Math.max(0.9, linkBase.width) : linkBase.width;
         ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
       });
+      ctx.setLineDash([]);
     }
 
     if (state.layers.business) {
@@ -466,13 +483,17 @@ class MapView {
         if (x < -8 || y < -8 || x > this.width + 8 || y > this.height + 8) return;
         const active = this.isHighlighted(point);
         const selected = this.selected === point || this.hovered === point;
-        let color = point.businessType === "home" ? "#42d1ca" : point.businessType === "enterprises" ? "#ffac66" : "#ac8afa";
+        const pointBase = state.baseStyles.business;
+        const customPointRule = state.customRules.filter((rule) => rule.type === "point").at(-1);
+        let color = pointBase.colorOverride ? pointBase.color : point.businessType === "home" ? "#42d1ca" : point.businessType === "enterprises" ? "#ffac66" : "#ac8afa";
+        let shape = pointBase.shape;
+        let size = selected ? pointBase.size * 1.8 : pointBase.size * (this.zoom > 3 ? 1.35 : 1);
         if (point.status === "unconverged") color = "#ff7385";
         if (point.status === "abnormal") color = "#f1d363";
-        if (state.customRules.length && point.businessType === "enterprises" && point.users >= 100) color = state.customRules.at(-1).color;
+        if (customPointRule && point.businessType === "enterprises" && point.users >= 100) { color = customPointRule.color; shape = customPointRule.shape || shape; size = customPointRule.size || size; }
         ctx.globalAlpha = state.opacity.business * (active ? 1 : 0.08);
         ctx.fillStyle = color;
-        ctx.beginPath(); ctx.arc(x, y, selected ? 4.6 : this.zoom > 3 ? 2.8 : 1.65, 0, Math.PI * 2); ctx.fill();
+        drawSymbolPath(ctx, x, y, shape, size); ctx.fill();
         if (selected) { ctx.strokeStyle = "#f4fbff"; ctx.lineWidth = 1.2; ctx.stroke(); }
       });
       ctx.globalAlpha = 1;
@@ -483,23 +504,13 @@ class MapView {
       if (x < -10 || y < -10 || x > this.width + 10 || y > this.height + 10) return;
       const active = this.isHighlighted(room);
       const selected = this.selected === room || this.hovered === room;
-      const size = selected ? 7 : 5;
+      const roomStyle = isNew ? state.baseStyles.newRooms : state.baseStyles.existingRooms;
+      const size = selected ? roomStyle.size * 1.35 : roomStyle.size;
       ctx.globalAlpha = (isNew ? state.opacity.newRooms : state.opacity.existingRooms) * (active ? 1 : 0.1);
-      ctx.fillStyle = isNew ? "#ffad66" : "#b092ff";
+      ctx.fillStyle = roomStyle.color;
       ctx.strokeStyle = isNew ? "#ffe0c2" : "#eee7ff";
       ctx.lineWidth = selected ? 1.7 : 0.8;
-      ctx.beginPath();
-      if (isNew) {
-        for (let i = 0; i < 8; i += 1) {
-          const radius = i % 2 === 0 ? size : size * 0.42;
-          const angle = -Math.PI / 2 + i * Math.PI / 4;
-          const px = x + Math.cos(angle) * radius, py = y + Math.sin(angle) * radius;
-          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-      } else {
-        ctx.moveTo(x, y - size); ctx.lineTo(x + size, y); ctx.lineTo(x, y + size); ctx.lineTo(x - size, y);
-      }
-      ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.globalAlpha = 1;
+      drawSymbolPath(ctx, x, y, roomStyle.shape, size); ctx.fill(); ctx.stroke(); ctx.globalAlpha = 1;
     };
     if (state.layers.existingRooms) data.existingRooms.forEach((room) => drawRoom(room, false));
     if (state.layers.newRooms) data.newRooms.forEach((room) => drawRoom(room, true));
@@ -549,6 +560,36 @@ function hexToRgba(hex, alpha) {
   const normalized = hex.replace("#", "");
   const number = parseInt(normalized.length === 3 ? normalized.split("").map((char) => char + char).join("") : normalized, 16);
   return `rgba(${(number >> 16) & 255},${(number >> 8) & 255},${number & 255},${alpha})`;
+}
+
+function lineDash(pattern, width) {
+  const scale = Math.max(1, width);
+  if (pattern === "dashed") return [7 * scale, 5 * scale];
+  if (pattern === "dotted") return [1 * scale, 4 * scale];
+  if (pattern === "dashdot") return [8 * scale, 4 * scale, 1 * scale, 4 * scale];
+  return [];
+}
+
+function drawSymbolPath(ctx, x, y, shape, size) {
+  ctx.beginPath();
+  if (shape === "square") {
+    ctx.rect(x - size, y - size, size * 2, size * 2);
+  } else if (shape === "diamond") {
+    ctx.moveTo(x, y - size); ctx.lineTo(x + size, y); ctx.lineTo(x, y + size); ctx.lineTo(x - size, y); ctx.closePath();
+  } else if (shape === "triangle") {
+    ctx.moveTo(x, y - size); ctx.lineTo(x + size * 0.9, y + size * 0.75); ctx.lineTo(x - size * 0.9, y + size * 0.75); ctx.closePath();
+  } else if (shape === "star") {
+    for (let i = 0; i < 10; i += 1) {
+      const radius = i % 2 === 0 ? size : size * 0.42;
+      const angle = -Math.PI / 2 + i * Math.PI / 5;
+      const px = x + Math.cos(angle) * radius;
+      const py = y + Math.sin(angle) * radius;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  } else {
+    ctx.arc(x, y, size, 0, Math.PI * 2);
+  }
 }
 
 let mainMap;
@@ -631,26 +672,55 @@ function renderLayers() {
 function renderLegend() {
   const data = currentDataset();
   const rows = [];
-  if (state.layers.business) rows.push(["#42d1ca", "家庭业务", data.businesses.filter((item) => item.businessType === "home").length], ["#ffac66", "企业业务", data.businesses.filter((item) => item.businessType === "enterprises").length], ["#ac8afa", "基站业务", data.businesses.filter((item) => item.businessType === "base_station").length], ["#ff7385", "未收敛", data.metrics.unconverged]);
-  if (state.layers.existingRooms) rows.push(["#b092ff", "已有机房", data.existingRooms.length]);
-  if (state.layers.newRooms) rows.push(["#ffad66", "新增机房", data.newRooms.length]);
+  if (state.layers.business) rows.push([state.baseStyles.business.colorOverride ? state.baseStyles.business.color : "#42d1ca", "家庭业务", data.businesses.filter((item) => item.businessType === "home").length], [state.baseStyles.business.colorOverride ? state.baseStyles.business.color : "#ffac66", "企业业务", data.businesses.filter((item) => item.businessType === "enterprises").length], [state.baseStyles.business.colorOverride ? state.baseStyles.business.color : "#ac8afa", "基站业务", data.businesses.filter((item) => item.businessType === "base_station").length], ["#ff7385", "未收敛", data.metrics.unconverged]);
+  if (state.layers.existingRooms) rows.push([state.baseStyles.existingRooms.color, "已有机房", data.existingRooms.length]);
+  if (state.layers.newRooms) rows.push([state.baseStyles.newRooms.color, "新增机房", data.newRooms.length]);
+  if (state.layers.links) rows.push([state.baseStyles.links.color, `收敛链路 · ${{solid:"实线",dashed:"虚线",dotted:"点线",dashdot:"点划线"}[state.baseStyles.links.pattern]}`, data.links.length]);
   if (state.layers.polygons) [...new Set(data.districts.map((item) => item.cluster))].forEach((cluster) => rows.push([CLUSTER_COLORS[cluster], cluster, data.districts.filter((item) => item.cluster === cluster).length]));
   document.getElementById("legendContent").innerHTML = rows.map(([color, name, count]) => `<div class="legend-row"><i style="background:${color}"></i><span>${name}</span><small>${count}</small></div>`).join("");
 }
 
 function renderStyleRules() {
+  renderBaseStyleEditor();
   const rules = [...STYLE_DEFAULTS[state.styleType], ...state.customRules.filter((rule) => rule.type === state.styleType)];
   document.getElementById("styleRuleList").innerHTML = rules.map((rule, index) => `<div class="style-rule"><div class="style-rule-head"><span class="style-swatch" style="background:${rule.color}"></span><b>${rule.name}</b><button class="toggle ${rule.enabled !== false ? "on" : ""}" data-rule="${index}"></button></div><p>${rule.condition}</p></div>`).join("");
+}
+
+function renderBaseStyleEditor() {
+  const editor = document.getElementById("baseStyleEditor");
+  const shapeOptions = (selected) => [["circle","圆形"],["square","方形"],["diamond","菱形"],["triangle","三角形"],["star","星形"]].map(([value,label]) => `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("");
+  if (state.styleType === "point") {
+    const rows = [["business","业务点"],["existingRooms","已有机房"],["newRooms","新增机房"]];
+    editor.innerHTML = rows.map(([key,label]) => { const style = state.baseStyles[key]; return `<div class="base-style-row"><b>${label}</b><input type="color" value="${style.color}" data-base-color="${key}" title="默认颜色"><select data-base-shape="${key}">${shapeOptions(style.shape)}</select><div><input type="range" min="1" max="12" step="0.5" value="${style.size}" data-base-size="${key}"><output>${style.size}px</output></div></div>`; }).join("");
+  } else if (state.styleType === "line") {
+    const style = state.baseStyles.links;
+    const options = [["solid","实线"],["dashed","虚线"],["dotted","点线"],["dashdot","点划线"]].map(([value,label]) => `<option value="${value}" ${style.pattern === value ? "selected" : ""}>${label}</option>`).join("");
+    editor.innerHTML = `<div class="base-style-row line-style-row"><b>收敛链路</b><input type="color" value="${style.color}" data-base-color="links"><select data-line-pattern>${options}</select><div><input type="range" min="0.5" max="5" step="0.5" value="${style.width}" data-line-width><output>${style.width}px</output></div></div>`;
+  } else {
+    const style = state.baseStyles.polygons;
+    editor.innerHTML = `<div class="base-style-row line-style-row"><b>Polygon</b><span style="color:var(--cyan);font-size:8px">按 Cluster</span><select disabled><option>分类填色</option></select><div><input type="range" min="10" max="90" value="${Math.round(style.fillOpacity * 100)}" data-polygon-opacity><output>${Math.round(style.fillOpacity * 100)}%</output></div></div>`;
+  }
+  editor.querySelectorAll("[data-base-color]").forEach((input) => input.addEventListener("input", () => { const key = input.dataset.baseColor; state.baseStyles[key].color = input.value; if (key === "business") state.baseStyles[key].colorOverride = true; redrawMaps(); renderLegend(); }));
+  editor.querySelectorAll("[data-base-shape]").forEach((select) => select.addEventListener("change", () => { state.baseStyles[select.dataset.baseShape].shape = select.value; redrawMaps(); }));
+  editor.querySelectorAll("[data-base-size]").forEach((input) => input.addEventListener("input", () => { state.baseStyles[input.dataset.baseSize].size = Number(input.value); input.nextElementSibling.value = `${input.value}px`; redrawMaps(); }));
+  editor.querySelectorAll("[data-line-pattern]").forEach((select) => select.addEventListener("change", () => { state.baseStyles.links.pattern = select.value; redrawMaps(); }));
+  editor.querySelectorAll("[data-line-width]").forEach((input) => input.addEventListener("input", () => { state.baseStyles.links.width = Number(input.value); input.nextElementSibling.value = `${input.value}px`; redrawMaps(); }));
+  editor.querySelectorAll("[data-polygon-opacity]").forEach((input) => input.addEventListener("input", () => { state.baseStyles.polygons.fillOpacity = Number(input.value) / 100; state.opacity.polygons = state.baseStyles.polygons.fillOpacity; input.nextElementSibling.value = `${input.value}%`; redrawMaps(); }));
 }
 
 function renderDatasetCards() {
   document.getElementById("datasetCards").innerHTML = catalog.map((item, index) => {
     const data = generateDataset({ version: item.id, snapshot: item.snapshots[0], solution: item.solutions[0] });
-    return `<article class="dataset-card"><div class="dataset-card-head"><div><h3>${item.name}</h3><p>${item.note}</p></div><span class="state-pill ${index ? "warn" : ""}">${item.status}</span></div><div class="dataset-card-metrics"><div><span>Polygon</span><b>11</b></div><div><span>业务点</span><b>${formatNumber(data.metrics.businesses)}</b></div><div><span>快照</span><b>${item.snapshots.length}</b></div><div><span>方案</span><b>${item.snapshots.length * item.solutions.length}</b></div></div><div class="dataset-card-foot"><small>${item.created} · ${item.size}</small><button class="mini-btn">解析报告</button><button class="btn btn-primary enter-dataset" data-version="${item.id}">进入地图</button></div></article>`;
+    const outputTree = item.snapshots.map((snapshot) => `<div class="tree-output"><div class="tree-folder"><i>▾</i><b>${snapshot}/</b></div>${item.solutions.map((solution) => `<div class="tree-file"><span>└─ ${solution}/result.csv</span><em>可用</em></div>`).join("")}</div>`).join("");
+    const snapshotRows = item.snapshots.map((snapshot) => `<div class="snapshot-row"><div><b>${snapshot}</b><span>${item.solutions.length} 个方案 · result.csv 已解析</span></div><div class="snapshot-actions"><button class="mini-btn replace-output" data-version="${item.id}" data-snapshot="${snapshot}">替换</button><button class="mini-btn">报告</button></div></div>`).join("");
+    return `<article class="dataset-card"><div class="dataset-card-head"><div><h3>${item.name}</h3><p>${item.note}</p></div><span class="state-pill ${index ? "warn" : ""}">${item.status}</span></div><div class="dataset-card-metrics"><div><span>Polygon</span><b>11</b></div><div><span>业务点</span><b>${formatNumber(data.metrics.businesses)}</b></div><div><span>快照</span><b>${item.snapshots.length}</b></div><div><span>方案</span><b>${item.snapshots.length * item.solutions.length}</b></div></div><div class="dataset-directory"><div class="file-tree"><div class="tree-root"><i>▾</i><b>${item.id}/</b></div><div class="tree-branch"><div class="tree-folder"><i>▾</i><b>input/</b></div><div class="tree-file"><span>├─ polygon.csv</span><em>11 Polygon</em></div><div class="tree-file"><span>├─ site_data.csv</span><em>${formatNumber(data.metrics.businesses)} 行</em></div><div class="tree-file"><span>└─ computer_lab_data.csv</span><em>${data.metrics.existingRooms} 行</em></div>${outputTree}</div></div><div><div class="section-label">输出快照</div><div class="snapshot-list">${snapshotRows}</div><button class="btn btn-ghost full-width add-output" data-version="${item.id}">＋ 添加 output 结果</button></div></div><div class="dataset-card-foot"><small>${item.created} · datasets/${item.id}/ · ${item.size}</small><div class="dataset-maintenance"><button class="mini-btn update-input" data-version="${item.id}">更新输入数据</button><button class="mini-btn">完整解析报告</button><button class="btn btn-primary enter-dataset" data-version="${item.id}">进入地图</button></div></div></article>`;
   }).join("");
   document.querySelectorAll(".enter-dataset").forEach((button) => button.addEventListener("click", () => {
     state.current.version = button.dataset.version; document.getElementById("versionSelect").value = state.current.version; updateSnapshotAndSolutionOptions(); switchView("workspace"); refreshContext();
   }));
+  document.querySelectorAll(".add-output").forEach((button) => button.addEventListener("click", () => openDataUpdateModal("add-output", button.dataset.version)));
+  document.querySelectorAll(".replace-output").forEach((button) => button.addEventListener("click", () => openDataUpdateModal("replace-output", button.dataset.version, button.dataset.snapshot)));
+  document.querySelectorAll(".update-input").forEach((button) => button.addEventListener("click", () => openDataUpdateModal("update-input", button.dataset.version)));
 }
 
 function refreshContext() {
@@ -816,14 +886,67 @@ function bindUI() {
   document.getElementById("uploadNext").addEventListener("click", runUploadSimulation);
 
   const styleModal = document.getElementById("styleModal");
-  document.getElementById("openStyleModal").addEventListener("click", () => styleModal.classList.remove("hidden"));
+  document.getElementById("openStyleModal").addEventListener("click", () => {
+    const lineMode = state.styleType === "line";
+    document.getElementById("ruleLayer").value = lineMode ? "links" : state.styleType === "polygon" ? "polygons" : "business";
+    document.getElementById("ruleName").value = lineMode ? "超长链路警示" : state.styleType === "polygon" ? "高密度行政区" : "高价值企业业务点";
+    document.getElementById("pointShapeField").classList.toggle("hidden", lineMode || state.styleType === "polygon");
+    document.getElementById("linePatternField").classList.toggle("hidden", !lineMode);
+    styleModal.classList.remove("hidden");
+  });
   document.querySelectorAll(".style-close").forEach((button) => button.addEventListener("click", () => styleModal.classList.add("hidden")));
   document.getElementById("ruleColor").addEventListener("input", (event) => document.getElementById("pointPreview").style.background = event.target.value);
   document.getElementById("saveStyleRule").addEventListener("click", () => {
-    state.customRules.push({ type: "point", name: document.getElementById("ruleName").value || "自定义规则", color: document.getElementById("ruleColor").value, condition: "TYPE = enterprises 且 USER_NUMBER ≥ 100", enabled: true });
-    styleModal.classList.add("hidden"); state.styleType = "point"; renderStyleRules(); redrawMaps(); showToast("样式规则已应用：命中高价值企业业务点");
+    const type = state.styleType;
+    state.customRules.push({ type, name: document.getElementById("ruleName").value || "自定义规则", color: document.getElementById("ruleColor").value, size: Number(document.getElementById("ruleSize").value), shape: document.getElementById("ruleShape").value, pattern: document.getElementById("ruleLinePattern").value, condition: type === "line" ? "DISTANCE > 5 km" : type === "polygon" ? "population_density > 15000" : "TYPE = enterprises 且 USER_NUMBER ≥ 100", enabled: true });
+    styleModal.classList.add("hidden"); renderStyleRules(); redrawMaps(); showToast("自定义样式规则已应用");
   });
-  document.getElementById("resetStyles").addEventListener("click", () => { state.customRules = []; renderStyleRules(); redrawMaps(); showToast("已恢复默认样式"); });
+  document.getElementById("resetStyles").addEventListener("click", () => { state.customRules = []; state.baseStyles = createDefaultBaseStyles(); state.opacity.polygons = state.baseStyles.polygons.fillOpacity; renderStyleRules(); renderLegend(); redrawMaps(); showToast("已恢复默认样式"); });
+
+  document.querySelectorAll(".data-update-close").forEach((button) => button.addEventListener("click", () => document.getElementById("dataUpdateModal").classList.add("hidden")));
+  document.getElementById("dataUpdateDrop").addEventListener("click", () => showToast("原型演示：已选择待更新的数据文件夹"));
+  document.getElementById("confirmDataUpdate").addEventListener("click", confirmDataUpdate);
+}
+
+let pendingDataUpdate = null;
+
+function openDataUpdateModal(mode, versionId, snapshot = null) {
+  const item = catalog.find((entry) => entry.id === versionId);
+  pendingDataUpdate = { mode, versionId, snapshot };
+  const isInput = mode === "update-input";
+  const isReplace = mode === "replace-output";
+  document.getElementById("dataUpdateTitle").textContent = isInput ? "更新输入数据" : isReplace ? `替换 ${snapshot}` : "添加输出快照";
+  document.getElementById("dataUpdateSubtitle").textContent = isInput ? "更新核心输入后重新校验所有输出快照" : isReplace ? "使用新计算结果替换既有输出快照" : "向既有输入版本追加一次算法输出";
+  document.getElementById("dataUpdateVersionName").textContent = item.name;
+  document.getElementById("dataUpdatePath").textContent = `datasets/${item.id}/`;
+  document.getElementById("snapshotNameField").classList.toggle("hidden", isInput || isReplace);
+  const nextName = `output${Math.max(2, ...item.snapshots.map((name) => Number(name.replace("output", "")) || 1)) + 1}`;
+  document.getElementById("newSnapshotName").value = nextName;
+  document.getElementById("dataUpdateDropTitle").textContent = isInput ? "拖入新的 input 文件夹或核心 CSV" : `拖入 ${isReplace ? snapshot : nextName} 文件夹`;
+  document.getElementById("dataUpdateDropHint").textContent = isInput ? "支持替换 polygon.csv、site_data.csv、computer_lab_data.csv；更新后重新解析" : "自动扫描 solutionX/result.csv、algo_result.json 与机房报表";
+  document.getElementById("updateModeHelp").innerHTML = isInput ? "输入更新不会静默覆盖：系统先保存上一版文件快照，再重新校验所有 output 与业务点/机房关联；存在阻断错误时不生效。" : isReplace ? `替换前保留 ${snapshot} 的可恢复备份，解析通过后原子切换。` : "这是同一数据版本追加不同计算结果的入口。input 保持不变，新目录与现有 output/outputX 并列保存。";
+  document.getElementById("impactRows").innerHTML = isInput ? '<div class="impact-row"><span>核心输入</span><b>更新并保留备份</b></div><div class="impact-row"><span>既有输出快照</span><b>全部重新校验</b></div><div class="impact-row"><span>空间与搜索缓存</span><b>重新生成</b></div>' : `<div class="impact-row"><span>input</span><b>保持不变</b></div><div class="impact-row"><span>${isReplace ? snapshot : nextName}</span><b>${isReplace ? "替换并备份" : "新增快照"}</b></div><div class="impact-row"><span>三级选择器</span><b>自动更新</b></div>`;
+  document.getElementById("confirmDataUpdate").textContent = isInput ? "校验并更新" : isReplace ? "校验并替换" : "校验并添加";
+  document.getElementById("dataUpdateModal").classList.remove("hidden");
+}
+
+function confirmDataUpdate() {
+  if (!pendingDataUpdate) return;
+  const item = catalog.find((entry) => entry.id === pendingDataUpdate.versionId);
+  if (pendingDataUpdate.mode === "add-output") {
+    const name = document.getElementById("newSnapshotName").value.trim();
+    if (!/^output\d*$/.test(name) || item.snapshots.includes(name)) { showToast("输出目录名无效或已经存在"); return; }
+    item.snapshots.push(name);
+    renderDatasetCards();
+    if (state.current.version === item.id) updateSnapshotAndSolutionOptions();
+    showToast(`${name} 已添加到 ${item.name}`);
+  } else if (pendingDataUpdate.mode === "replace-output") {
+    showToast(`${pendingDataUpdate.snapshot} 已通过校验并完成替换`);
+  } else {
+    state.dataCache.clear();
+    showToast("输入数据已更新，全部输出关联已重新校验");
+  }
+  document.getElementById("dataUpdateModal").classList.add("hidden");
 }
 
 function resetUploadModal() {

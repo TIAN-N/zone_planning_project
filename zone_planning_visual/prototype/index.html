@@ -101,6 +101,10 @@
                 <button data-style-type="line">链路</button>
                 <button data-style-type="polygon">面样式</button>
               </div>
+              <div class="section-label">图层默认样式</div>
+              <div id="baseStyleEditor" class="base-style-editor"></div>
+              <div class="divider compact"></div>
+              <div class="section-label">条件覆盖规则</div>
               <div id="styleRuleList" class="style-rule-list"></div>
               <button id="resetStyles" class="btn btn-ghost full-width">恢复默认样式</button>
             </div>
@@ -192,9 +196,25 @@
       <div class="rule-condition-head"><span>满足以下 <select><option>全部条件（AND）</option><option>任一条件（OR）</option></select></span><button class="text-btn">＋ 添加条件</button></div>
       <div class="condition-row"><b>且</b><select><option>TYPE</option><option>USER_NUMBER</option></select><select><option>等于</option></select><input value="enterprises"><button>×</button></div>
       <div class="condition-row"><b>且</b><select><option>USER_NUMBER</option><option>TYPE</option></select><select><option>大于等于</option></select><input value="100"><button>×</button></div>
-      <div class="style-preview-section"><span class="section-label">样式结果</span><div class="style-controls"><label>颜色<input id="ruleColor" type="color" value="#ff9f43"></label><label>点大小<input type="range" min="3" max="14" value="9"></label><label>透明度<input type="range" min="20" max="100" value="95"></label><div class="point-preview" id="pointPreview"></div></div></div>
+      <div class="style-preview-section"><span class="section-label">样式结果</span><div class="style-controls"><label>颜色<input id="ruleColor" type="color" value="#ff9f43"></label><label>节点/线宽<input id="ruleSize" type="range" min="1" max="14" value="9"></label><label>透明度<input type="range" min="20" max="100" value="95"></label><div class="point-preview" id="pointPreview"></div></div></div>
+      <div class="symbol-options">
+        <label id="pointShapeField" class="form-field"><span>节点形状</span><select id="ruleShape"><option value="circle">圆形</option><option value="square">方形</option><option value="diamond">菱形</option><option value="triangle">三角形</option><option value="star">星形</option></select></label>
+        <label id="linePatternField" class="form-field hidden"><span>链路线型</span><select id="ruleLinePattern"><option value="solid">实线</option><option value="dashed">虚线</option><option value="dotted">点线</option><option value="dashdot">点划线</option></select></label>
+      </div>
       <div class="rule-hit"><span>预估命中</span><b>86 个业务点</b><em>基于当前方案</em></div>
       <footer><button class="btn btn-ghost style-close">取消</button><button id="saveStyleRule" class="btn btn-primary">应用并保存</button></footer>
+    </section>
+  </div>
+
+  <div id="dataUpdateModal" class="modal-backdrop hidden">
+    <section class="modal-card update-modal">
+      <header><div><span class="eyebrow">DATA MAINTENANCE</span><h2 id="dataUpdateTitle">添加输出快照</h2><p id="dataUpdateSubtitle">向既有输入版本追加一次算法输出</p></div><button class="icon-btn data-update-close">×</button></header>
+      <div class="update-context"><span>目标数据版本</span><b id="dataUpdateVersionName">广州综区规划基准版</b><em id="dataUpdatePath">datasets/gz-baseline/</em></div>
+      <div id="updateModeHelp" class="update-help"></div>
+      <label id="snapshotNameField" class="form-field"><span>输出快照目录名</span><input id="newSnapshotName" value="output3"><small>目录名必须为 output 或 outputX，且不能与已有快照重名</small></label>
+      <div id="dataUpdateDrop" class="folder-drop compact-drop"><div class="folder-icon">▱</div><h3 id="dataUpdateDropTitle">拖入 output3 文件夹</h3><p id="dataUpdateDropHint">系统将扫描 solutionX/result.csv 并追加到当前版本</p><button class="btn btn-ghost">选择文件夹</button></div>
+      <div class="impact-preview"><span>更新影响预览</span><div id="impactRows"></div></div>
+      <footer><button class="btn btn-ghost data-update-close">取消</button><button id="confirmDataUpdate" class="btn btn-primary">校验并添加</button></footer>
     </section>
   </div>
 
