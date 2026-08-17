@@ -1,0 +1,100 @@
+{
+  "algorithm_result_list": [
+    {
+      "objectives": [
+        1.0,
+        43946288,
+        0.72,
+        0.86,
+        0.81,
+        0.77,
+        0.01
+      ],
+      "objective_name_list": [
+        "zone_layout_completion_rate",
+        "site_select_cost",
+        "equipment_room_self_owned_rate",
+        "agg_equipment_room_balance_load",
+        "co_current_load_score",
+        "co_potential_load_score",
+        "cross_ratio"
+      ],
+      "constraints": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "constraint_name_list": [
+        "ZONE_AREA",
+        "CATEGORY_PURITY",
+        "POLYGON_MAX",
+        "CLUSTER_LINK"
+      ]
+    },
+    {
+      "objectives": [
+        1.0,
+        44148255,
+        0.72,
+        0.86,
+        0.81,
+        0.77,
+        0.01
+      ],
+      "objective_name_list": [
+        "zone_layout_completion_rate",
+        "site_select_cost",
+        "equipment_room_self_owned_rate",
+        "agg_equipment_room_balance_load",
+        "co_current_load_score",
+        "co_potential_load_score",
+        "cross_ratio"
+      ],
+      "constraints": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "constraint_name_list": [
+        "ZONE_AREA",
+        "CATEGORY_PURITY",
+        "POLYGON_MAX",
+        "CLUSTER_LINK"
+      ]
+    },
+    {
+      "objectives": [
+        1.0,
+        50111482,
+        0.72,
+        0.86,
+        0.81,
+        0.77,
+        0.01
+      ],
+      "objective_name_list": [
+        "zone_layout_completion_rate",
+        "site_select_cost",
+        "equipment_room_self_owned_rate",
+        "agg_equipment_room_balance_load",
+        "co_current_load_score",
+        "co_potential_load_score",
+        "cross_ratio"
+      ],
+      "constraints": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "constraint_name_list": [
+        "ZONE_AREA",
+        "CATEGORY_PURITY",
+        "POLYGON_MAX",
+        "CLUSTER_LINK"
+      ]
+    }
+  ]
+}

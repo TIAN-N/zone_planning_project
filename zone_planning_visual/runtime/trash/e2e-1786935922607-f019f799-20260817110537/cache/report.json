@@ -1,0 +1,164 @@
+{
+  "status": "ready",
+  "errors": [],
+  "warnings": [],
+  "snapshots": [
+    {
+      "name": "output",
+      "solutions": [
+        {
+          "name": "solution1",
+          "metrics": {
+            "rooms": 95,
+            "existingRooms": 67,
+            "newRooms": 28,
+            "businesses": 1899,
+            "converged": 1810,
+            "unconverged": 89,
+            "abnormal": 0,
+            "averageDistance": 4807.929124309387,
+            "siteSelectCost": 43946288.0
+          },
+          "warnings": 0
+        },
+        {
+          "name": "solution2",
+          "metrics": {
+            "rooms": 84,
+            "existingRooms": 67,
+            "newRooms": 17,
+            "businesses": 1899,
+            "converged": 1811,
+            "unconverged": 88,
+            "abnormal": 0,
+            "averageDistance": 4930.316515184976,
+            "siteSelectCost": 44148255.0
+          },
+          "warnings": 0
+        },
+        {
+          "name": "solution3",
+          "metrics": {
+            "rooms": 84,
+            "existingRooms": 67,
+            "newRooms": 17,
+            "businesses": 1899,
+            "converged": 1841,
+            "unconverged": 58,
+            "abnormal": 0,
+            "averageDistance": 5524.792021184134,
+            "siteSelectCost": 50111482.0
+          },
+          "warnings": 0
+        }
+      ]
+    },
+    {
+      "name": "output2",
+      "solutions": [
+        {
+          "name": "solution1",
+          "metrics": {
+            "rooms": 95,
+            "existingRooms": 67,
+            "newRooms": 28,
+            "businesses": 1899,
+            "converged": 1824,
+            "unconverged": 75,
+            "abnormal": 0,
+            "averageDistance": 4471.003521381581,
+            "siteSelectCost": 41319530.0
+          },
+          "warnings": 0
+        },
+        {
+          "name": "solution2",
+          "metrics": {
+            "rooms": 84,
+            "existingRooms": 67,
+            "newRooms": 17,
+            "businesses": 1899,
+            "converged": 1821,
+            "unconverged": 78,
+            "abnormal": 0,
+            "averageDistance": 5410.054079626573,
+            "siteSelectCost": 48578201.0
+          },
+          "warnings": 0
+        },
+        {
+          "name": "solution3",
+          "metrics": {
+            "rooms": 84,
+            "existingRooms": 67,
+            "newRooms": 17,
+            "businesses": 1899,
+            "converged": 1847,
+            "unconverged": 52,
+            "abnormal": 0,
+            "averageDistance": 5452.85621277747,
+            "siteSelectCost": 49632842.0
+          },
+          "warnings": 0
+        }
+      ]
+    },
+    {
+      "name": "output3",
+      "solutions": [
+        {
+          "name": "solution1",
+          "metrics": {
+            "rooms": 95,
+            "existingRooms": 67,
+            "newRooms": 28,
+            "businesses": 1899,
+            "converged": 1824,
+            "unconverged": 75,
+            "abnormal": 0,
+            "averageDistance": 4471.003521381581,
+            "siteSelectCost": 41319530.0
+          },
+          "warnings": 0
+        },
+        {
+          "name": "solution2",
+          "metrics": {
+            "rooms": 84,
+            "existingRooms": 67,
+            "newRooms": 17,
+            "businesses": 1899,
+            "converged": 1821,
+            "unconverged": 78,
+            "abnormal": 0,
+            "averageDistance": 5410.054079626573,
+            "siteSelectCost": 48578201.0
+          },
+          "warnings": 0
+        },
+        {
+          "name": "solution3",
+          "metrics": {
+            "rooms": 84,
+            "existingRooms": 67,
+            "newRooms": 17,
+            "businesses": 1899,
+            "converged": 1847,
+            "unconverged": 52,
+            "abnormal": 0,
+            "averageDistance": 5452.85621277747,
+            "siteSelectCost": 49632842.0
+          },
+          "warnings": 0
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "polygons": 11,
+    "businesses": 1899,
+    "existingRooms": 67,
+    "snapshots": 3,
+    "solutions": 9
+  }
+}

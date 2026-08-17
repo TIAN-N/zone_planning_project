@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>综区规划可视化工具</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </div>
+        <div>
+          <div class="brand-title">综区规划可视化</div>
+          <div class="brand-subtitle">ZONE PLANNING STUDIO</div>
+        </div>
+      </div>
+      <nav class="mode-switch" aria-label="工作模式">
+        <button class="mode-btn active" data-view="workspace">GIS 工作台</button>
+        <button class="mode-btn" data-view="datasets">数据版本</button>
+      </nav>
+      <div class="top-actions">
+        <span id="serviceState" class="service-state"><i></i>正在连接本地服务</span>
+        <button id="openUpload" class="btn btn-primary">＋ 新建版本</button>
+        <button class="icon-btn" title="帮助">?</button>
+      </div>
+    </header>
+
+    <main id="workspaceView" class="workspace-view">
+      <section class="context-bar">
+        <div class="context-selectors">
+          <label>数据版本<select id="versionSelect"></select></label>
+          <span class="chevron">›</span>
+          <label>输出快照<select id="snapshotSelect"></select></label>
+          <span class="chevron">›</span>
+          <label>规划方案<select id="solutionSelect"></select></label>
+        </div>
+        <div class="context-actions">
+          <span id="dataFreshness" class="context-note">本地离线数据 · 等待加载</span>
+          <button id="compareToggle" class="btn btn-ghost"><span class="split-icon">◫</span> 双图对比</button>
+        </div>
+      </section>
+
+      <section id="kpiStrip" class="kpi-strip"></section>
+
+      <section class="work-area">
+        <aside class="left-panel panel-surface">
+          <div class="panel-tabs" role="tablist">
+            <button class="panel-tab active" data-tab="layers" title="图层">图层</button>
+            <button class="panel-tab" data-tab="search" title="搜索">搜索</button>
+            <button class="panel-tab" data-tab="filter" title="筛选">筛选</button>
+            <button class="panel-tab" data-tab="style" title="样式">样式</button>
+          </div>
+          <div class="panel-content">
+            <div id="tab-layers" class="tab-pane active">
+              <div class="panel-heading"><div><h2>地图图层</h2><p>重命名、显隐与透明度</p></div><button id="resetView" class="mini-btn">适配全图</button></div>
+              <div class="config-actions"><button class="mini-btn export-layer-config">↓ 保存配置</button><button class="mini-btn import-layer-config">↑ 上传配置</button></div>
+              <div id="layerList" class="layer-list"></div>
+              <div class="divider"></div>
+              <div class="legend-header"><span>当前图例</span><button id="collapseLegend" class="text-btn">收起</button></div>
+              <div id="legendContent" class="legend-content"></div>
+            </div>
+
+            <div id="tab-search" class="tab-pane">
+              <div class="panel-heading"><div><h2>搜索定位</h2><p>跨业务点、机房与区域</p></div></div>
+              <div class="search-box"><span>⌕</span><input id="searchInput" placeholder="输入名称或 ID"><kbd>↵</kbd></div>
+              <div class="search-hints">
+                <button data-search="天河">天河</button><button data-search="未收敛">未收敛</button><button data-search="CO-">机房 ID</button>
+              </div>
+              <div id="searchResults" class="search-results empty-state-small">
+                <div class="empty-icon">⌕</div><p>输入关键词开始搜索</p><span>支持模糊匹配对象名称与 ID</span>
+              </div>
+            </div>
+
+            <div id="tab-filter" class="tab-pane">
+              <div class="panel-heading"><div><h2>条件筛选</h2><p>快速发现规划异常</p></div><button id="clearFilters" class="text-btn">清空</button></div>
+              <div class="quick-filter-grid">
+                <button class="quick-filter" data-filter="unconverged"><b>未收敛</b><span id="unconvergedQuick">—</span></button>
+                <button class="quick-filter" data-filter="long"><b>超长链路</b><span>&gt; 5 km</span></button>
+                <button class="quick-filter" data-filter="enterprise"><b>企业业务</b><span>enterprises</span></button>
+                <button class="quick-filter" data-filter="newroom"><b>新建机房</b><span>当前方案</span></button>
+              </div>
+              <div class="filter-builder">
+                <div class="section-label">复合筛选</div>
+                <div class="filter-row"><select><option>业务点 · USER_NUMBER</option></select><select><option>大于等于</option></select><input value="100"></div>
+                <button class="btn btn-ghost full-width">＋ 添加筛选条件</button>
+                <button id="applyDemoFilter" class="btn btn-primary full-width">应用筛选</button>
+              </div>
+              <div id="activeFilterSummary" class="filter-summary">当前未启用筛选</div>
+            </div>
+
+            <div id="tab-style" class="tab-pane">
+              <div class="panel-heading"><div><h2>样式图层</h2><p>基于复合条件创建数据图层</p></div><button id="openStyleModal" class="mini-btn accent">＋ 新建</button></div>
+              <div class="config-actions"><button class="mini-btn export-layer-config">↓ 保存配置</button><button class="mini-btn import-layer-config">↑ 上传配置</button></div>
+              <div class="style-type-switch">
+                <button class="active" data-style-type="point">点样式</button>
+                <button data-style-type="line">链路</button>
+                <button data-style-type="polygon">面样式</button>
+              </div>
+              <div class="section-label">图层默认样式</div>
+              <div id="baseStyleEditor" class="base-style-editor"></div>
+              <div class="divider compact"></div>
+              <div class="section-label">派生数据图层</div>
+              <div id="styleRuleList" class="style-rule-list"></div>
+              <button id="resetStyles" class="btn btn-ghost full-width">恢复默认样式</button>
+            </div>
+          </div>
+        </aside>
+
+        <section id="mapStage" class="map-stage">
+          <div id="singleMapPanel" class="map-panel active">
+            <div class="map-panel-label"><span class="status-dot cyan"></span><b>当前方案</b><span id="singleMapLabel"></span></div>
+            <canvas id="mapCanvas" tabindex="0" aria-label="广州综区规划地图"></canvas>
+            <div id="mapTooltip" class="map-tooltip hidden"></div>
+          </div>
+          <div id="comparePanel" class="compare-panel hidden">
+            <div class="compare-map-wrap">
+              <div class="compare-map-head"><span><i class="status-dot cyan"></i>方案 A</span><div class="compare-select-group"><select id="compareLeftVersion" aria-label="左侧数据版本"></select><select id="compareLeftSnapshot" aria-label="左侧输出快照"></select><select id="compareLeftSolution" aria-label="左侧规划方案"></select></div></div>
+              <canvas id="leftCompareCanvas"></canvas>
+            </div>
+            <div class="compare-divider"><span>同步</span></div>
+            <div class="compare-map-wrap">
+              <div class="compare-map-head"><span><i class="status-dot violet"></i>方案 B</span><div class="compare-select-group"><select id="compareRightVersion" aria-label="右侧数据版本"></select><select id="compareRightSnapshot" aria-label="右侧输出快照"></select><select id="compareRightSolution" aria-label="右侧规划方案"></select></div></div>
+              <canvas id="rightCompareCanvas"></canvas>
+            </div>
+            <div id="compareMetrics" class="compare-metrics"></div>
+          </div>
+
+          <div class="map-toolbar">
+            <button id="zoomIn" title="放大">＋</button>
+            <button id="zoomOut" title="缩小">−</button>
+            <span></span>
+            <button id="fitBounds" title="适配全图">⌂</button>
+            <button id="toggleLines" class="active" title="收敛链路显隐">⌁</button>
+          </div>
+          <div class="map-compass"><b>N</b><span></span></div>
+          <div class="map-footnote">
+            <span id="cursorCoords">113.2644°E, 23.1291°N</span>
+            <span class="scale-line">20 km</span>
+            <span id="renderState"><i></i>GPU 图层就绪</span>
+          </div>
+          <div class="density-badge"><span></span>业务点采样强度按 2024 常住人口密度构造</div>
+        </section>
+
+        <aside id="detailDrawer" class="detail-drawer panel-surface closed">
+          <div class="drawer-head"><div><span id="detailType" class="object-tag">对象</span><h2 id="detailTitle">详情</h2><p id="detailSubtitle"></p></div><button id="closeDrawer" class="icon-btn">×</button></div>
+          <div id="detailBody" class="drawer-body"></div>
+          <div class="drawer-actions"><button id="focusObject" class="btn btn-primary">聚焦对象</button><button class="btn btn-ghost">复制 ID</button></div>
+        </aside>
+      </section>
+    </main>
+
+    <main id="datasetsView" class="datasets-view hidden">
+      <div class="page-header">
+        <div><span class="eyebrow">DATASET MANAGEMENT</span><h1>数据版本</h1><p>管理输入数据、输出快照与解析缓存</p></div>
+        <button class="btn btn-primary open-upload-secondary">＋ 新建版本</button>
+      </div>
+      <div class="dataset-stats"><div><span>可用版本</span><b>2</b></div><div><span>输出快照</span><b>4</b></div><div><span>规划方案</span><b>12</b></div><div><span>本地占用</span><b>28.4 MB</b></div></div>
+      <div class="dataset-toolbar"><div class="search-box wide"><span>⌕</span><input placeholder="搜索版本名称"></div><div><button class="mini-btn active">全部</button><button class="mini-btn">可用</button><button class="mini-btn">有警告</button></div></div>
+      <div id="datasetCards" class="dataset-grid"></div>
+    </main>
+  </div>
+
+  <div id="uploadModal" class="modal-backdrop hidden">
+    <section class="modal-card upload-modal">
+      <header><div><span class="eyebrow">NEW DATASET</span><h2>新建数据版本</h2></div><button class="icon-btn modal-close">×</button></header>
+      <div class="stepper"><div class="active"><b>1</b><span>基本信息</span></div><i></i><div><b>2</b><span>上传文件夹</span></div><i></i><div><b>3</b><span>解析核对</span></div></div>
+      <div id="uploadStep1" class="modal-step active">
+        <label class="form-field"><span>版本名称 <em>*</em></span><input id="newVersionName" value="广州扩容测试 · 2026-08"></label>
+        <label class="form-field"><span>版本备注</span><textarea rows="3">基于广州 11 区人口密度构造的综区规划演示数据</textarea></label>
+        <div class="folder-drop" id="folderDrop"><div class="folder-icon">▱</div><h3 id="newFolderTitle">拖入完整项目文件夹</h3><p id="newFolderHint">或点击选择文件夹 · 自动识别 input / outputX / solutionX</p><button class="btn btn-ghost" type="button">选择文件夹</button></div>
+        <input id="newVersionFolderInput" class="hidden" type="file" webkitdirectory multiple>
+      </div>
+      <div id="uploadStep2" class="modal-step">
+        <div class="parse-progress"><div class="loader-ring"></div><h3>正在解析项目结构</h3><p id="parseStatus">扫描核心输入文件...</p><div class="progress-track"><span id="parseBar"></span></div><small>所有数据仅保存到当前电脑的本地数据集目录</small></div>
+      </div>
+      <div id="uploadStep3" class="modal-step">
+        <div class="parse-success"><span>✓</span><div><h3>解析完成，可进入工作台</h3><p>3 个核心输入文件和 6 个规划方案可用</p></div></div>
+        <div class="parse-summary"><div><span>Polygon</span><b>11</b></div><div><span>业务点</span><b>1,897</b></div><div><span>机房</span><b>74</b></div><div><span>收敛关系</span><b>1,824</b></div></div>
+        <div class="parse-tree"><b>广州扩容测试 · 2026-08</b><span>input <em>3 个核心文件</em></span><span>output <em>3 个方案</em></span><span>output2 <em>3 个方案 · 2 条警告</em></span></div>
+      </div>
+      <footer><button class="btn btn-ghost modal-close">取消</button><button id="uploadNext" class="btn btn-primary">开始解析</button></footer>
+    </section>
+  </div>
+
+  <input id="layerConfigInput" class="hidden" type="file" accept="application/json,.json">
+
+  <div id="styleModal" class="modal-backdrop hidden">
+    <section class="modal-card style-modal">
+      <header><div><span class="eyebrow">DERIVED LAYER</span><h2 id="styleModalTitle">新建复合条件数据图层</h2></div><button class="icon-btn style-close">×</button></header>
+      <div class="style-form-grid">
+        <label class="form-field"><span>新图层名称</span><input id="ruleName" value="高价值企业业务点"></label>
+        <label class="form-field"><span>数据来源</span><select id="ruleLayer"><option value="business">业务点</option><option value="existingRooms">现网机房</option><option value="newRooms">新建机房</option><option value="links">收敛链路</option><option value="polygons">Polygon</option></select></label>
+      </div>
+      <div class="rule-condition-head"><span>满足以下 <select id="ruleLogic"><option value="and">全部条件（AND）</option><option value="or">任一条件（OR）</option></select></span><button id="addRuleCondition" class="text-btn" type="button">＋ 添加条件</button></div>
+      <div id="ruleConditions" class="rule-conditions"></div>
+      <div class="style-preview-section"><span class="section-label">图层样式</span><div class="style-controls"><label>颜色<input id="ruleColor" type="color" value="#ff9f43"></label><label>节点/线宽<input id="ruleSize" type="range" min="1" max="14" value="9"></label><label>透明度<input id="ruleOpacity" type="range" min="0" max="100" value="5"></label><div class="point-preview" id="pointPreview"></div></div></div>
+      <div class="symbol-options">
+        <label id="pointShapeField" class="form-field"><span>节点形状</span><select id="ruleShape"><option value="circle">圆形</option><option value="square">方形</option><option value="diamond">菱形</option><option value="triangle">三角形</option><option value="star">星形</option></select></label>
+        <label id="linePatternField" class="form-field hidden"><span>链路线型</span><select id="ruleLinePattern"><option value="solid">实线</option><option value="dashed">虚线</option><option value="dotted">点线</option><option value="dashdot">点划线</option></select></label>
+      </div>
+      <div class="rule-hit"><span>预估命中</span><b id="ruleHitCount">等待设置条件</b><em>基于当前方案实时计算</em></div>
+      <footer><button class="btn btn-ghost style-close">取消</button><button id="saveStyleRule" class="btn btn-primary">创建数据图层</button></footer>
+    </section>
+  </div>
+
+  <div id="dataUpdateModal" class="modal-backdrop hidden">
+    <section class="modal-card update-modal">
+      <header><div><span class="eyebrow">DATA MAINTENANCE</span><h2 id="dataUpdateTitle">添加输出快照</h2><p id="dataUpdateSubtitle">向既有输入版本追加一次算法输出</p></div><button class="icon-btn data-update-close">×</button></header>
+      <div class="update-context"><span>目标数据版本</span><b id="dataUpdateVersionName">广州综区规划基准版</b><em id="dataUpdatePath">datasets/gz-baseline/</em></div>
+      <div id="updateModeHelp" class="update-help"></div>
+      <label id="snapshotNameField" class="form-field"><span>输出快照目录名</span><input id="newSnapshotName" value="output3"><small>目录名必须为 output 或 outputX，且不能与已有快照重名</small></label>
+      <div id="dataUpdateDrop" class="folder-drop compact-drop"><div class="folder-icon">▱</div><h3 id="dataUpdateDropTitle">拖入 output3 文件夹</h3><p id="dataUpdateDropHint">系统将扫描 solutionX/result.csv 并追加到当前版本</p><button class="btn btn-ghost">选择文件夹</button></div>
+      <input id="dataUpdateFolderInput" class="hidden" type="file" webkitdirectory multiple>
+      <div class="impact-preview"><span>更新影响预览</span><div id="impactRows"></div></div>
+      <footer><button class="btn btn-ghost data-update-close">取消</button><button id="confirmDataUpdate" class="btn btn-primary">校验并添加</button></footer>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

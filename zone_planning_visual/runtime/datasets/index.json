@@ -1,0 +1,238 @@
+{
+  "versions": [
+    {
+      "id": "dataset-edf59535",
+      "name": "广州综区规划标准样例",
+      "note": "基于广州 2024 年人口密度构造的端到端演示数据",
+      "status": "ready",
+      "createdAt": "2026-08-16T21:12:04+08:00",
+      "updatedAt": "2026-08-16T21:12:06+08:00",
+      "sizeBytes": 1520295,
+      "snapshots": [
+        {
+          "name": "output",
+          "solutions": [
+            {
+              "name": "solution1",
+              "metrics": {
+                "rooms": 95,
+                "existingRooms": 67,
+                "newRooms": 28,
+                "businesses": 1899,
+                "converged": 1810,
+                "unconverged": 89,
+                "abnormal": 0,
+                "averageDistance": 4807.929124309392,
+                "siteSelectCost": 43946288.0
+              },
+              "warnings": 0
+            },
+            {
+              "name": "solution2",
+              "metrics": {
+                "rooms": 84,
+                "existingRooms": 67,
+                "newRooms": 17,
+                "businesses": 1899,
+                "converged": 1811,
+                "unconverged": 88,
+                "abnormal": 0,
+                "averageDistance": 4930.316515184981,
+                "siteSelectCost": 44148255.0
+              },
+              "warnings": 0
+            },
+            {
+              "name": "solution3",
+              "metrics": {
+                "rooms": 84,
+                "existingRooms": 67,
+                "newRooms": 17,
+                "businesses": 1899,
+                "converged": 1841,
+                "unconverged": 58,
+                "abnormal": 0,
+                "averageDistance": 5524.792021184139,
+                "siteSelectCost": 50111482.0
+              },
+              "warnings": 0
+            }
+          ]
+        },
+        {
+          "name": "output2",
+          "solutions": [
+            {
+              "name": "solution1",
+              "metrics": {
+                "rooms": 95,
+                "existingRooms": 67,
+                "newRooms": 28,
+                "businesses": 1899,
+                "converged": 1824,
+                "unconverged": 75,
+                "abnormal": 0,
+                "averageDistance": 4471.003521381579,
+                "siteSelectCost": 41319530.0
+              },
+              "warnings": 0
+            },
+            {
+              "name": "solution2",
+              "metrics": {
+                "rooms": 84,
+                "existingRooms": 67,
+                "newRooms": 17,
+                "businesses": 1899,
+                "converged": 1821,
+                "unconverged": 78,
+                "abnormal": 0,
+                "averageDistance": 5410.054079626579,
+                "siteSelectCost": 48578201.0
+              },
+              "warnings": 0
+            },
+            {
+              "name": "solution3",
+              "metrics": {
+                "rooms": 84,
+                "existingRooms": 67,
+                "newRooms": 17,
+                "businesses": 1899,
+                "converged": 1847,
+                "unconverged": 52,
+                "abnormal": 0,
+                "averageDistance": 5452.856212777478,
+                "siteSelectCost": 49632842.0
+              },
+              "warnings": 0
+            }
+          ]
+        }
+      ],
+      "warnings": 0,
+      "errors": 0,
+      "stats": {
+        "polygons": 11,
+        "businesses": 1899,
+        "existingRooms": 67,
+        "snapshots": 2,
+        "solutions": 6
+      },
+      "parseReport": {
+        "status": "ready",
+        "errors": [],
+        "warnings": [],
+        "snapshots": [
+          {
+            "name": "output",
+            "solutions": [
+              {
+                "name": "solution1",
+                "metrics": {
+                  "rooms": 95,
+                  "existingRooms": 67,
+                  "newRooms": 28,
+                  "businesses": 1899,
+                  "converged": 1810,
+                  "unconverged": 89,
+                  "abnormal": 0,
+                  "averageDistance": 4807.929124309392,
+                  "siteSelectCost": 43946288.0
+                },
+                "warnings": 0
+              },
+              {
+                "name": "solution2",
+                "metrics": {
+                  "rooms": 84,
+                  "existingRooms": 67,
+                  "newRooms": 17,
+                  "businesses": 1899,
+                  "converged": 1811,
+                  "unconverged": 88,
+                  "abnormal": 0,
+                  "averageDistance": 4930.316515184981,
+                  "siteSelectCost": 44148255.0
+                },
+                "warnings": 0
+              },
+              {
+                "name": "solution3",
+                "metrics": {
+                  "rooms": 84,
+                  "existingRooms": 67,
+                  "newRooms": 17,
+                  "businesses": 1899,
+                  "converged": 1841,
+                  "unconverged": 58,
+                  "abnormal": 0,
+                  "averageDistance": 5524.792021184139,
+                  "siteSelectCost": 50111482.0
+                },
+                "warnings": 0
+              }
+            ]
+          },
+          {
+            "name": "output2",
+            "solutions": [
+              {
+                "name": "solution1",
+                "metrics": {
+                  "rooms": 95,
+                  "existingRooms": 67,
+                  "newRooms": 28,
+                  "businesses": 1899,
+                  "converged": 1824,
+                  "unconverged": 75,
+                  "abnormal": 0,
+                  "averageDistance": 4471.003521381579,
+                  "siteSelectCost": 41319530.0
+                },
+                "warnings": 0
+              },
+              {
+                "name": "solution2",
+                "metrics": {
+                  "rooms": 84,
+                  "existingRooms": 67,
+                  "newRooms": 17,
+                  "businesses": 1899,
+                  "converged": 1821,
+                  "unconverged": 78,
+                  "abnormal": 0,
+                  "averageDistance": 5410.054079626579,
+                  "siteSelectCost": 48578201.0
+                },
+                "warnings": 0
+              },
+              {
+                "name": "solution3",
+                "metrics": {
+                  "rooms": 84,
+                  "existingRooms": 67,
+                  "newRooms": 17,
+                  "businesses": 1899,
+                  "converged": 1847,
+                  "unconverged": 52,
+                  "abnormal": 0,
+                  "averageDistance": 5452.856212777478,
+                  "siteSelectCost": 49632842.0
+                },
+                "warnings": 0
+              }
+            ]
+          }
+        ],
+        "stats": {
+          "polygons": 11,
+          "businesses": 1899,
+          "existingRooms": 67,
+          "snapshots": 2,
+          "solutions": 6
+        }
+      }
+    }
+  ]
+}
