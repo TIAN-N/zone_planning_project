@@ -184,7 +184,7 @@ class DatasetStorage:
         """创建文件上传临时会话。"""
 
         self.get_version(version_id)
-        allowed_modes = {"new-version", "add-output", "replace-output", "update-input"}
+        allowed_modes = {"new-version", "add-output", "replace-output", "update-input", "full-replace"}
         if mode not in allowed_modes:
             raise StorageError("不支持的上传模式")
         if mode in {"add-output", "replace-output"} and (not target or not _SNAPSHOT_PATTERN.fullmatch(target)):
@@ -209,6 +209,36 @@ class DatasetStorage:
         atomic_write_json(session_path / "session.json", session)
         return {"path": relative.as_posix(), "sizeBytes": len(content)}
 
+    def full_replacement_candidate(self, session_id: str) -> Path:
+        """返回完整替换会话中规范化后的待校验数据集根目录。
+
+        Args:
+            session_id: 完整替换上传会话 ID。
+
+        Returns:
+            包含 input/outputX 的暂存目录。
+        """
+
+        session, session_path = self._load_session(session_id)
+        if session.get("mode") != "full-replace":
+            raise StorageError("当前上传会话不是完整数据集替换")
+        uploaded_root = session_path / "files"
+        if not any(uploaded_root.rglob("*")):
+            raise StorageError("上传会话中没有文件")
+        return self._strip_single_project_root(uploaded_root)
+
+    def get_upload_session(self, session_id: str) -> Dict[str, Any]:
+        """返回上传会话元数据副本。"""
+
+        session, _ = self._load_session(session_id)
+        return dict(session)
+
+    def discard_upload_session(self, session_id: str) -> None:
+        """删除失败或取消的上传暂存会话。"""
+
+        _, session_path = self._load_session(session_id)
+        shutil.rmtree(session_path, ignore_errors=True)
+
     def commit_upload_session(self, session_id: str) -> Dict[str, Any]:
         """将完整上传会话原子提交到目标版本目录。
 
@@ -225,7 +255,17 @@ class DatasetStorage:
         version_files = self.version_files_path(version_id)
         backup_path: Optional[Path] = None
         with _LOCK:
-            if mode == "new-version":
+            if mode == "full-replace":
+                normalized_source = self._strip_single_project_root(uploaded_root)
+                version_root = self.version_path(version_id)
+                for child_name in ("files", "cache", "backups"):
+                    old_path = version_root / child_name
+                    if old_path.is_dir():
+                        shutil.rmtree(old_path)
+                    elif old_path.exists():
+                        old_path.unlink()
+                shutil.move(str(normalized_source), str(version_files))
+            elif mode == "new-version":
                 normalized_source = self._strip_single_project_root(uploaded_root)
                 if version_files.exists() and any(version_files.iterdir()):
                     raise StorageError("新版本目录已经包含文件")

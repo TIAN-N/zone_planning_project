@@ -1078,13 +1078,14 @@ function renderDatasetCards() {
   document.getElementById("datasetCards").innerHTML = catalog.length ? catalog.map((item) => {
     const snapshotRows = item.snapshotDetails.map((snapshot) => `<div class="snapshot-row"><div><b>${escapeHtml(snapshot.name)}</b><span>${snapshot.solutions.length} 个方案 · ${snapshot.solutions.reduce((sum, solution) => sum + (solution.warnings || 0), 0)} 条警告</span></div><div class="snapshot-actions"><button class="mini-btn replace-output" data-version="${item.id}" data-snapshot="${snapshot.name}">替换</button><button class="mini-btn show-report" data-version="${item.id}">报告</button></div></div>`).join("");
     const statusText = item.status === "ready" ? "可用" : item.status === "uploading" ? "上传中" : "解析失败";
-    return `<article class="dataset-card"><div class="dataset-card-head"><div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.note)}</p></div><span class="state-pill ${item.warnings || item.errors ? "warn" : ""}">${statusText}${item.warnings ? ` · ${item.warnings} 警告` : ""}</span></div><div class="dataset-card-metrics"><div><span>Polygon</span><b>${formatNumber(item.stats.polygons || 0)}</b></div><div><span>业务点</span><b>${formatNumber(item.stats.businesses || 0)}</b></div><div><span>快照</span><b>${item.snapshots.length}</b></div><div><span>方案</span><b>${item.stats.solutions || 0}</b></div></div><div class="dataset-directory"><div class="file-tree">${renderTreeNode(item.tree)}</div><div><div class="section-label">输出快照</div><div class="snapshot-list">${snapshotRows || '<div class="filter-summary">尚无可用输出快照</div>'}</div><button class="btn btn-ghost full-width add-output" data-version="${item.id}">＋ 添加 output 结果</button></div></div><div class="dataset-card-foot"><small>${escapeHtml(item.updated || item.created)} · datasets/${item.id}/ · ${item.size}</small><div class="dataset-maintenance"><button class="mini-btn update-input" data-version="${item.id}">更新输入数据</button><button class="mini-btn show-report" data-version="${item.id}">完整解析报告</button><button class="mini-btn delete-version" data-version="${item.id}">删除</button><button class="btn btn-primary enter-dataset" data-version="${item.id}" ${item.status !== "ready" ? "disabled" : ""}>进入地图</button></div></div></article>`;
+    return `<article class="dataset-card"><div class="dataset-card-head"><div><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.note)}</p></div><span class="state-pill ${item.warnings || item.errors ? "warn" : ""}">${statusText}${item.warnings ? ` · ${item.warnings} 警告` : ""}</span></div><div class="dataset-card-metrics"><div><span>Polygon</span><b>${formatNumber(item.stats.polygons || 0)}</b></div><div><span>业务点</span><b>${formatNumber(item.stats.businesses || 0)}</b></div><div><span>快照</span><b>${item.snapshots.length}</b></div><div><span>方案</span><b>${item.stats.solutions || 0}</b></div></div><div class="dataset-directory"><div class="file-tree">${renderTreeNode(item.tree)}</div><div><div class="section-label">输出快照</div><div class="snapshot-list">${snapshotRows || '<div class="filter-summary">尚无可用输出快照</div>'}</div><button class="btn btn-ghost full-width add-output" data-version="${item.id}">＋ 添加 output 结果</button></div></div><div class="dataset-card-foot"><small>${escapeHtml(item.updated || item.created)} · datasets/${item.id}/ · ${item.size}</small><div class="dataset-maintenance"><button class="mini-btn full-replace" data-version="${item.id}">替换完整数据集</button><button class="mini-btn update-input" data-version="${item.id}">更新输入数据</button><button class="mini-btn show-report" data-version="${item.id}">完整解析报告</button><button class="mini-btn delete-version" data-version="${item.id}">删除</button><button class="btn btn-primary enter-dataset" data-version="${item.id}" ${item.status !== "ready" ? "disabled" : ""}>进入地图</button></div></div></article>`;
   }).join("") : '<div class="empty-state-small"><div class="empty-icon">▱</div><p>尚未上传数据版本</p><span>点击右上角“新建版本”开始导入完整项目文件夹</span></div>';
   document.querySelectorAll(".enter-dataset").forEach((button) => button.addEventListener("click", () => {
     state.current.version = button.dataset.version; document.getElementById("versionSelect").value = state.current.version; updateSnapshotAndSolutionOptions(); switchView("workspace"); refreshContext();
   }));
   document.querySelectorAll(".add-output").forEach((button) => button.addEventListener("click", () => openDataUpdateModal("add-output", button.dataset.version)));
   document.querySelectorAll(".replace-output").forEach((button) => button.addEventListener("click", () => openDataUpdateModal("replace-output", button.dataset.version, button.dataset.snapshot)));
+  document.querySelectorAll(".full-replace").forEach((button) => button.addEventListener("click", () => openDataUpdateModal("full-replace", button.dataset.version)));
   document.querySelectorAll(".update-input").forEach((button) => button.addEventListener("click", () => openDataUpdateModal("update-input", button.dataset.version)));
   document.querySelectorAll(".show-report").forEach((button) => button.addEventListener("click", async () => {
     try { const report = await apiRequest(`/api/versions/${button.dataset.version}/report`); showReportModal(report); } catch (error) { showToast(error.message); }
@@ -1340,20 +1341,21 @@ function openDataUpdateModal(mode, versionId, snapshot = null) {
   document.getElementById("dataUpdateFolderInput").value = "";
   const isInput = mode === "update-input";
   const isReplace = mode === "replace-output";
-  document.getElementById("dataUpdateTitle").textContent = isInput ? "更新输入数据" : isReplace ? `替换 ${snapshot}` : "添加输出快照";
-  document.getElementById("dataUpdateSubtitle").textContent = isInput ? "更新核心输入后重新校验所有输出快照" : isReplace ? "使用新计算结果替换既有输出快照" : "向既有输入版本追加一次算法输出";
+  const isFullReplace = mode === "full-replace";
+  document.getElementById("dataUpdateTitle").textContent = isFullReplace ? "替换完整数据集" : isInput ? "更新输入数据" : isReplace ? `替换 ${snapshot}` : "添加输出快照";
+  document.getElementById("dataUpdateSubtitle").textContent = isFullReplace ? "使用新项目文件夹全量覆盖当前版本的 input 与全部 outputX" : isInput ? "更新核心输入后重新校验所有输出快照" : isReplace ? "使用新计算结果替换既有输出快照" : "向既有输入版本追加一次算法输出";
   document.getElementById("dataUpdateVersionName").textContent = item.name;
   document.getElementById("dataUpdatePath").textContent = `datasets/${item.id}/`;
-  document.getElementById("snapshotNameField").classList.toggle("hidden", isInput || isReplace);
+  document.getElementById("snapshotNameField").classList.toggle("hidden", isInput || isReplace || isFullReplace);
   document.getElementById("dataUpdateDrop").classList.remove("hidden");
   document.getElementById("confirmDataUpdate").classList.remove("hidden");
   const nextName = `output${Math.max(2, ...item.snapshots.map((name) => Number(name.replace("output", "")) || 1)) + 1}`;
   document.getElementById("newSnapshotName").value = nextName;
-  document.getElementById("dataUpdateDropTitle").textContent = isInput ? "拖入新的 input 文件夹或核心 CSV" : `拖入 ${isReplace ? snapshot : nextName} 文件夹`;
-  document.getElementById("dataUpdateDropHint").textContent = isInput ? "支持替换 polygon.csv、site_data.csv、computer_lab_data.csv；更新后重新解析" : "自动扫描 solutionX/result.csv、algo_result.json 与机房报表";
-  document.getElementById("updateModeHelp").innerHTML = isInput ? "输入更新不会静默覆盖：系统先保存上一版文件快照，再重新校验所有 output 与业务点/机房关联；存在阻断错误时不生效。" : isReplace ? `替换前保留 ${snapshot} 的可恢复备份，解析通过后原子切换。` : "这是同一数据版本追加不同计算结果的入口。input 保持不变，新目录与现有 output/outputX 并列保存。";
-  document.getElementById("impactRows").innerHTML = isInput ? '<div class="impact-row"><span>核心输入</span><b>更新并保留备份</b></div><div class="impact-row"><span>既有输出快照</span><b>全部重新校验</b></div><div class="impact-row"><span>空间与搜索缓存</span><b>重新生成</b></div>' : `<div class="impact-row"><span>input</span><b>保持不变</b></div><div class="impact-row"><span>${isReplace ? snapshot : nextName}</span><b>${isReplace ? "替换并备份" : "新增快照"}</b></div><div class="impact-row"><span>三级选择器</span><b>自动更新</b></div>`;
-  document.getElementById("confirmDataUpdate").textContent = isInput ? "校验并更新" : isReplace ? "校验并替换" : "校验并添加";
+  document.getElementById("dataUpdateDropTitle").textContent = isFullReplace ? "拖入新的完整项目文件夹" : isInput ? "拖入新的 input 文件夹或核心 CSV" : `拖入 ${isReplace ? snapshot : nextName} 文件夹`;
+  document.getElementById("dataUpdateDropHint").textContent = isFullReplace ? "自动识别 input、output、output2…及其全部 solutionX；校验成功后全量覆盖" : isInput ? "支持替换 polygon.csv、site_data.csv、computer_lab_data.csv；更新后重新解析" : "自动扫描 solutionX/result.csv、algo_result.json 与机房报表";
+  document.getElementById("updateModeHelp").innerHTML = isFullReplace ? "新数据会先在临时目录校验。校验通过后，当前版本的旧 input、全部 outputX、缓存和历史备份将被直接删除且不可恢复。" : isInput ? "输入更新不会静默覆盖：系统先保存上一版文件快照，再重新校验所有 output 与业务点/机房关联；存在阻断错误时不生效。" : isReplace ? `替换前保留 ${snapshot} 的可恢复备份，解析通过后原子切换。` : "这是同一数据版本追加不同计算结果的入口。input 保持不变，新目录与现有 output/outputX 并列保存。";
+  document.getElementById("impactRows").innerHTML = isFullReplace ? '<div class="impact-row"><span>当前 input 与全部 outputX</span><b>永久删除</b></div><div class="impact-row"><span>新项目文件夹</span><b>全量写入</b></div><div class="impact-row"><span>地图与搜索缓存</span><b>全部重建</b></div>' : isInput ? '<div class="impact-row"><span>核心输入</span><b>更新并保留备份</b></div><div class="impact-row"><span>既有输出快照</span><b>全部重新校验</b></div><div class="impact-row"><span>空间与搜索缓存</span><b>重新生成</b></div>' : `<div class="impact-row"><span>input</span><b>保持不变</b></div><div class="impact-row"><span>${isReplace ? snapshot : nextName}</span><b>${isReplace ? "替换并备份" : "新增快照"}</b></div><div class="impact-row"><span>三级选择器</span><b>自动更新</b></div>`;
+  document.getElementById("confirmDataUpdate").textContent = isFullReplace ? "校验并全量替换" : isInput ? "校验并更新" : isReplace ? "校验并替换" : "校验并添加";
   document.getElementById("dataUpdateModal").classList.remove("hidden");
 }
 
@@ -1391,6 +1393,7 @@ async function confirmDataUpdate() {
   if (pendingDataUpdate.mode === "report") { document.getElementById("dataUpdateModal").classList.add("hidden"); return; }
   const item = catalog.find((entry) => entry.id === pendingDataUpdate.versionId);
   if (!pendingDataUpdate.files?.length) { showToast("请先选择需要上传的文件夹"); return; }
+  if (pendingDataUpdate.mode === "full-replace" && !window.confirm(`确认全量替换“${item.name}”？旧 input、全部 outputX 和历史备份将被永久删除。`)) return;
   const target = pendingDataUpdate.mode === "add-output" ? document.getElementById("newSnapshotName").value.trim() : pendingDataUpdate.snapshot;
   if (pendingDataUpdate.mode === "add-output" && (!/^output\d*$/.test(target) || item.snapshots.includes(target))) { showToast("输出目录名无效或已经存在"); return; }
   const confirmButton = document.getElementById("confirmDataUpdate");
@@ -1405,12 +1408,12 @@ async function confirmDataUpdate() {
     await loadCatalog();
     populateSelectors();
     document.getElementById("dataUpdateModal").classList.add("hidden");
-    showToast(pendingDataUpdate.mode === "add-output" ? `${target} 已添加到 ${item.name}` : pendingDataUpdate.mode === "replace-output" ? `${target} 已完成替换` : "输入数据已更新并重新校验全部输出");
+    showToast(pendingDataUpdate.mode === "full-replace" ? `${item.name} 已完成完整数据集替换` : pendingDataUpdate.mode === "add-output" ? `${target} 已添加到 ${item.name}` : pendingDataUpdate.mode === "replace-output" ? `${target} 已完成替换` : "输入数据已更新并重新校验全部输出");
   } catch (error) {
     showToast(error.message);
   } finally {
     confirmButton.disabled = false;
-    confirmButton.textContent = pendingDataUpdate.mode === "add-output" ? "校验并添加" : pendingDataUpdate.mode === "replace-output" ? "校验并替换" : "校验并更新";
+    confirmButton.textContent = pendingDataUpdate.mode === "full-replace" ? "校验并全量替换" : pendingDataUpdate.mode === "add-output" ? "校验并添加" : pendingDataUpdate.mode === "replace-output" ? "校验并替换" : "校验并更新";
   }
 }
 

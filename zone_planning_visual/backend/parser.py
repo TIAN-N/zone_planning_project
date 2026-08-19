@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from backend.config import MAX_CSV_FIELD_CHARS
 from backend.storage import DatasetStorage, StorageError, atomic_write_json
 
 
@@ -40,23 +41,53 @@ def read_text_with_fallback(path: Path) -> str:
 
 
 def read_csv_rows(path: Path) -> List[Dict[str, str]]:
-    """读取 CSV 并规范化表头空白。"""
+    """流式读取 CSV、兼容超长字段和字段内换行，并规范化表头空白。
 
-    text = read_text_with_fallback(path)
-    if not text.strip():
-        return []
-    sample = text[:4096]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",\t;")
-    except csv.Error:
-        dialect = csv.excel
-    reader = csv.DictReader(text.splitlines(), dialect=dialect)
-    if not reader.fieldnames:
-        raise ParseError(f"CSV 缺少表头：{path.name}")
-    rows: List[Dict[str, str]] = []
-    for row in reader:
-        rows.append({str(key).strip(): (value.strip() if isinstance(value, str) else "") for key, value in row.items() if key is not None})
-    return rows
+    Args:
+        path: 待读取的 CSV 文件。
+
+    Returns:
+        以表头为键的行数据。
+
+    Raises:
+        ParseError: 编码、CSV 格式或单字段长度不满足要求。
+    """
+
+    csv.field_size_limit(MAX_CSV_FIELD_CHARS)
+    last_encoding_error: Optional[UnicodeDecodeError] = None
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        reader: Optional[csv.DictReader] = None
+        try:
+            with path.open("r", encoding=encoding, newline="") as stream:
+                sample = stream.read(4096)
+                if not sample.strip():
+                    return []
+                stream.seek(0)
+                try:
+                    dialect = csv.Sniffer().sniff(sample, delimiters=",\t;")
+                except csv.Error:
+                    dialect = csv.excel
+                reader = csv.DictReader(stream, dialect=dialect)
+                if not reader.fieldnames:
+                    raise ParseError(f"CSV 缺少表头：{path.name}")
+                rows: List[Dict[str, str]] = []
+                for row in reader:
+                    rows.append({str(key).strip(): (value.strip() if isinstance(value, str) else "") for key, value in row.items() if key is not None})
+                return rows
+        except UnicodeDecodeError as error:
+            last_encoding_error = error
+        except csv.Error as error:
+            line_number = reader.line_num if reader is not None else 1
+            if "field larger than field limit" in str(error).lower():
+                line_number += 1
+                limit_mib = MAX_CSV_FIELD_CHARS / (1024 * 1024)
+                raise ParseError(
+                    f"CSV 单字段超过 {limit_mib:g} MiB（{MAX_CSV_FIELD_CHARS:,} 字符）限制："
+                    f"{path.name}，约第 {line_number} 行。请简化超长 WKT/文本字段，或通过 "
+                    "ZONE_PLANNING_MAX_CSV_FIELD_CHARS 调整服务上限。"
+                ) from error
+            raise ParseError(f"CSV 格式错误：{path.name}，约第 {line_number} 行：{error}") from error
+    raise ParseError(f"文件编码不受支持：{path.name}：{last_encoding_error}")
 
 
 def first_value(row: Dict[str, Any], names: Sequence[str], default: Any = "") -> Any:
@@ -211,6 +242,34 @@ class VersionParser:
 
         files_root = self.storage.version_files_path(version_id)
         cache_root = self.storage.version_cache_path(version_id)
+        report = self._parse_files_root(files_root, cache_root)
+        size_bytes = sum(path.stat().st_size for path in files_root.rglob("*") if path.is_file()) if files_root.exists() else 0
+        self.storage.update_version(version_id, {
+            "status": report["status"],
+            "errors": len(report["errors"]),
+            "warnings": len(report["warnings"]),
+            "snapshots": report["snapshots"],
+            "stats": report["stats"],
+            "sizeBytes": size_bytes,
+            "parseReport": report,
+        })
+        return report
+
+    def validate_files_root(self, files_root: Path) -> Dict[str, Any]:
+        """校验待替换的完整数据集，但不修改版本文件、缓存或索引。
+
+        Args:
+            files_root: 已规范化到包含 input/outputX 的数据集根目录。
+
+        Returns:
+            与正式解析结构一致的校验报告。
+        """
+
+        return self._parse_files_root(files_root, None)
+
+    def _parse_files_root(self, files_root: Path, cache_root: Optional[Path]) -> Dict[str, Any]:
+        """解析任意数据集根目录，并按需生成地图缓存。"""
+
         input_root = files_root / "input"
         required_inputs = {
             "polygon": input_root / "polygon.csv",
@@ -226,9 +285,7 @@ class VersionParser:
         if not snapshots:
             errors.append({"level": "error", "code": "MISSING_OUTPUT", "file": "", "message": "未发现 output 或 outputX 目录"})
         if errors:
-            report = {"status": "failed", "errors": errors, "warnings": warnings, "snapshots": [], "stats": {}}
-            self.storage.update_version(version_id, {"status": "failed", "errors": len(errors), "warnings": len(warnings), "parseReport": report})
-            return report
+            return {"status": "failed", "errors": errors, "warnings": warnings, "snapshots": [], "stats": {}}
 
         try:
             polygons, polygon_by_zone = self._parse_polygons(required_inputs["polygon"], warnings)
@@ -236,14 +293,13 @@ class VersionParser:
             rooms, room_by_id = self._parse_existing_rooms(required_inputs["rooms"], warnings)
         except ParseError as error:
             errors.append({"level": "error", "code": "CORE_PARSE_FAILED", "file": "input", "message": str(error)})
-            report = {"status": "failed", "errors": errors, "warnings": warnings, "snapshots": [], "stats": {}}
-            self.storage.update_version(version_id, {"status": "failed", "errors": len(errors), "warnings": len(warnings), "parseReport": report})
-            return report
+            return {"status": "failed", "errors": errors, "warnings": warnings, "snapshots": [], "stats": {}}
 
-        if cache_root.exists():
+        if cache_root is not None and cache_root.exists():
             for old_cache in cache_root.glob("*.json.gz"):
                 old_cache.unlink()
-        cache_root.mkdir(parents=True, exist_ok=True)
+        if cache_root is not None:
+            cache_root.mkdir(parents=True, exist_ok=True)
         snapshot_summaries: List[Dict[str, Any]] = []
         total_solutions = 0
         for snapshot_path in snapshots:
@@ -257,16 +313,21 @@ class VersionParser:
                         snapshot_path.name, solution_path, polygons, polygon_by_zone, businesses, business_by_id, rooms, room_by_id
                     )
                     warnings.extend(solution_warnings)
-                    cache_path = cache_root / f"{snapshot_path.name}__{solution_path.name}.json.gz"
-                    with gzip.open(cache_path, "wt", encoding="utf-8", compresslevel=5) as stream:
-                        json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
+                    if cache_root is not None:
+                        cache_path = cache_root / f"{snapshot_path.name}__{solution_path.name}.json.gz"
+                        with gzip.open(cache_path, "wt", encoding="utf-8", compresslevel=5) as stream:
+                            json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
                     solution_summaries.append(summary)
                     total_solutions += 1
                 except ParseError as error:
-                    warnings.append({"level": "warning", "code": "SOLUTION_PARSE_FAILED", "file": f"{snapshot_path.name}/{solution_path.name}", "message": str(error)})
+                    issue = {"file": f"{snapshot_path.name}/{solution_path.name}", "message": str(error)}
+                    if str(error).startswith("result.csv 与 input/site_data.csv 不一致"):
+                        errors.append({"level": "error", "code": "RESULT_COVERAGE_MISMATCH", **issue})
+                    else:
+                        warnings.append({"level": "warning", "code": "SOLUTION_PARSE_FAILED", **issue})
             snapshot_summaries.append({"name": snapshot_path.name, "solutions": solution_summaries})
 
-        status = "ready" if total_solutions else "failed"
+        status = "ready" if total_solutions and not errors else "failed"
         if total_solutions == 0:
             errors.append({"level": "error", "code": "NO_VALID_SOLUTION", "file": "output", "message": "没有可用的规划方案"})
         stats = {
@@ -277,17 +338,8 @@ class VersionParser:
             "solutions": total_solutions,
         }
         report = {"status": status, "errors": errors, "warnings": warnings, "snapshots": snapshot_summaries, "stats": stats}
-        atomic_write_json(cache_root / "report.json", report)
-        size_bytes = sum(path.stat().st_size for path in files_root.rglob("*") if path.is_file())
-        self.storage.update_version(version_id, {
-            "status": status,
-            "errors": len(errors),
-            "warnings": len(warnings),
-            "snapshots": snapshot_summaries,
-            "stats": stats,
-            "sizeBytes": size_bytes,
-            "parseReport": report,
-        })
+        if cache_root is not None:
+            atomic_write_json(cache_root / "report.json", report)
         return report
 
     def cache_path(self, version_id: str, snapshot: str, solution: str) -> Path:
@@ -448,6 +500,7 @@ class VersionParser:
 
         links: List[Dict[str, Any]] = []
         assigned_ids: set[str] = set()
+        duplicate_ids: set[str] = set()
         abnormal = 0
         for line_number, row in enumerate(read_csv_rows(result_path), start=2):
             source_id = str(first_value(row, ("SOURCE_SITE_ID",))).strip()
@@ -458,6 +511,8 @@ class VersionParser:
                 abnormal += 1
                 warnings.append({"level": "warning", "code": "UNKNOWN_SOURCE", "file": f"{snapshot}/{solution_path.name}/result.csv", "line": line_number, "message": f"业务点不存在：{source_id}"})
                 continue
+            if source_id in assigned_ids:
+                duplicate_ids.add(source_id)
             assigned_ids.add(source_id)
             if not sink_id or not room_name:
                 business["status"] = "unconverged"
@@ -484,6 +539,16 @@ class VersionParser:
                 "businessType": business.get("businessType", ""),
                 "properties": row,
             })
+
+        missing_ids = sorted(set(local_business_by_id) - assigned_ids)
+        if missing_ids or duplicate_ids:
+            issues: List[str] = []
+            if missing_ids:
+                issues.append(f"缺少 {len(missing_ids)} 个业务点，示例：{', '.join(missing_ids[:5])}")
+            if duplicate_ids:
+                duplicate_examples = sorted(duplicate_ids)
+                issues.append(f"存在 {len(duplicate_ids)} 个重复业务点，示例：{', '.join(duplicate_examples[:5])}")
+            raise ParseError(f"result.csv 与 input/site_data.csv 不一致：{'；'.join(issues)}")
 
         link_stats: Dict[str, List[float]] = defaultdict(list)
         for link in links:

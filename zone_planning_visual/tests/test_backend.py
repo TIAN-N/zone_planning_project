@@ -4,6 +4,7 @@
 
 """后端存储、解析与 HTTP API 自动化测试。"""
 
+import csv
 import gzip
 import json
 import tempfile
@@ -11,10 +12,12 @@ import threading
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Tuple
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from backend.parser import VersionParser
+from backend.config import MAX_CSV_FIELD_CHARS
+from backend.parser import ParseError, VersionParser, read_csv_rows
 from backend.server import ZonePlanningApplication, create_server
 from backend.storage import DatasetStorage, StorageError, safe_relative_path
 
@@ -60,6 +63,78 @@ class IsolatedStorageTestCase(unittest.TestCase):
         """清理临时存储。"""
 
         self.temporary.cleanup()
+
+
+class CsvReaderTests(unittest.TestCase):
+    """验证未知来源 CSV 的超长字段与标准格式兼容性。"""
+
+    def setUp(self) -> None:
+        """创建隔离 CSV 临时目录。"""
+
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+
+    def tearDown(self) -> None:
+        """清理隔离 CSV 临时目录。"""
+
+        self.temporary.cleanup()
+
+    def _write_csv(self, name: str, value: str) -> Path:
+        path = self.root / name
+        with path.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["id", "boundary"])
+            writer.writerow(["polygon-1", value])
+        return path
+
+    def test_default_limit_accepts_128_kib_and_one_mib_fields(self) -> None:
+        """默认 64 MiB 上限应接受超过旧限制及 1 MiB 的合法字段。"""
+
+        self.assertEqual(64 * 1024 * 1024, MAX_CSV_FIELD_CHARS)
+        for size in (131073, 1024 * 1024):
+            path = self._write_csv(f"long-{size}.csv", "X" * size)
+            rows = read_csv_rows(path)
+            self.assertEqual(size, len(rows[0]["boundary"]))
+
+    def test_csv_reader_preserves_embedded_newlines(self) -> None:
+        """标准流读取应正确保留带引号字段中的换行。"""
+
+        path = self._write_csv("multiline.csv", "第一行\n第二行")
+        rows = read_csv_rows(path)
+        self.assertEqual("第一行\n第二行", rows[0]["boundary"])
+
+    def test_csv_reader_reports_file_line_and_config_for_oversized_field(self) -> None:
+        """超过配置上限时应返回可定位、可调整的中文错误。"""
+
+        path = self._write_csv("oversized.csv", "X" * 2048)
+        with patch("backend.parser.MAX_CSV_FIELD_CHARS", 1024):
+            with self.assertRaises(ParseError) as context:
+                read_csv_rows(path)
+        message = str(context.exception)
+        self.assertIn("oversized.csv", message)
+        self.assertIn("第 2 行", message)
+        self.assertIn("ZONE_PLANNING_MAX_CSV_FIELD_CHARS", message)
+
+    def test_oversized_core_csv_becomes_parse_report_instead_of_internal_error(self) -> None:
+        """核心CSV超限应形成阻断解析报告，不得向服务层泄漏csv.Error。"""
+
+        project = self.root / "project"
+        input_root = project / "input"
+        solution_root = project / "output" / "solution1"
+        input_root.mkdir(parents=True)
+        solution_root.mkdir(parents=True)
+        with (input_root / "polygon.csv").open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["id", "cluster_name", "boundary"])
+            writer.writerow(["polygon-1", "cluster-1", "X" * 2048])
+        (input_root / "site_data.csv").write_text("CUSTOMER_SITE_ID,LONGITUDE,LATITUDE\nsite-1,113,23\n", encoding="utf-8")
+        (input_root / "computer_lab_data.csv").write_text("CUSTOMER_SITE_ID,ROOM_NAME,LONGITUDE,LATITUDE\nroom-1,room,113,23\n", encoding="utf-8")
+        (solution_root / "result.csv").write_text("SOURCE_SITE_ID,SINK_SITE_ID,ROOM_NAME\nsite-1,room-1,room\n", encoding="utf-8")
+        with patch("backend.parser.MAX_CSV_FIELD_CHARS", 1024):
+            report = VersionParser(None).validate_files_root(project)
+        self.assertEqual("failed", report["status"])
+        self.assertEqual("CORE_PARSE_FAILED", report["errors"][0]["code"])
+        self.assertIn("polygon.csv", report["errors"][0]["message"])
 
 
 class StorageAndParserTests(IsolatedStorageTestCase):
@@ -112,6 +187,52 @@ class StorageAndParserTests(IsolatedStorageTestCase):
         self.storage.delete_version(version_id)
         self.assertFalse(self.storage.version_path(version_id).exists())
         self.assertTrue(any(self.storage.trash_root.iterdir()))
+
+    def test_full_replace_removes_old_dataset_without_backup(self) -> None:
+        """完整替换应删除旧输入、旧快照和历史备份，只保留新数据集。"""
+
+        version, _ = import_sample(self.storage, self.parser)
+        version_id = str(version["id"])
+        backup_root = self.storage.version_path(version_id) / "backups"
+        backup_root.mkdir(parents=True)
+        (backup_root / "old-data.txt").write_text("旧数据", encoding="utf-8")
+        session = self.storage.create_upload_session(version_id, "full-replace")
+        for source in SAMPLE_ROOT.rglob("*"):
+            relative = source.relative_to(SAMPLE_ROOT)
+            if source.is_file() and relative.parts[0] != "output2":
+                self.storage.write_upload_file(str(session["id"]), (Path(SAMPLE_ROOT.name) / relative).as_posix(), source.read_bytes())
+        candidate = self.storage.full_replacement_candidate(str(session["id"]))
+        self.assertEqual("ready", self.parser.validate_files_root(candidate)["status"])
+        commit = self.storage.commit_upload_session(str(session["id"]))
+        self.assertIsNone(commit["backupPath"])
+        self.assertFalse(backup_root.exists())
+        self.assertFalse((self.storage.version_files_path(version_id) / "output2").exists())
+        report = self.parser.parse(version_id)
+        self.assertEqual(1, report["stats"]["snapshots"])
+
+    def test_full_replace_rejects_incomplete_result_before_switch(self) -> None:
+        """待上传 result 未覆盖业务点全集时应校验失败且旧数据保持不变。"""
+
+        version, _ = import_sample(self.storage, self.parser)
+        version_id = str(version["id"])
+        original_result = self.storage.version_files_path(version_id) / "output" / "solution1" / "result.csv"
+        original_bytes = original_result.read_bytes()
+        session = self.storage.create_upload_session(version_id, "full-replace")
+        for source in SAMPLE_ROOT.rglob("*"):
+            if not source.is_file():
+                continue
+            relative = source.relative_to(SAMPLE_ROOT)
+            content = source.read_bytes()
+            if relative.as_posix() == "output/solution1/result.csv":
+                lines = content.splitlines(keepends=True)
+                content = b"".join(lines[:100])
+            self.storage.write_upload_file(str(session["id"]), (Path(SAMPLE_ROOT.name) / relative).as_posix(), content)
+        candidate = self.storage.full_replacement_candidate(str(session["id"]))
+        validation = self.parser.validate_files_root(candidate)
+        self.assertEqual("failed", validation["status"])
+        self.assertTrue(any(issue["code"] == "RESULT_COVERAGE_MISMATCH" for issue in validation["errors"]))
+        self.storage.discard_upload_session(str(session["id"]))
+        self.assertEqual(original_bytes, original_result.read_bytes())
 
 
 class ApiTests(IsolatedStorageTestCase):

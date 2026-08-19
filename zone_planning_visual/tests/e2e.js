@@ -1,7 +1,6 @@
 "use strict";
 
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const { chromium } = require("playwright");
 
@@ -10,25 +9,28 @@ const SAMPLE_ROOT = path.join(PROJECT_ROOT, "sample_data", "guangzhou_demo");
 const EDGE_PATH = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
 const BASE_URL = process.env.ZONE_PLANNING_BASE_URL || "http://127.0.0.1:8765";
 
-function collectFiles(root, prefix = path.basename(root)) {
+function collectFiles(root, prefix = path.basename(root), include = () => true) {
   const files = [];
   const visit = (directory) => {
     for (const name of fs.readdirSync(directory)) {
       const absolute = path.join(directory, name);
       if (fs.statSync(absolute).isDirectory()) visit(absolute);
-      else files.push({
-        name,
-        relativePath: path.posix.join(prefix, path.relative(root, absolute).split(path.sep).join("/")),
-        base64: fs.readFileSync(absolute).toString("base64")
-      });
+      else {
+        const relative = path.relative(root, absolute).split(path.sep).join("/");
+        if (include(relative)) files.push({
+          name,
+          relativePath: path.posix.join(prefix, relative),
+          base64: fs.readFileSync(absolute).toString("base64")
+        });
+      }
     }
   };
   visit(root);
   return files;
 }
 
-async function chooseDirectory(page, selector, root, prefix = path.basename(root)) {
-  const files = collectFiles(root, prefix);
+async function chooseDirectory(page, selector, root, prefix = path.basename(root), include = () => true) {
+  const files = collectFiles(root, prefix, include);
   await page.locator(selector).evaluate((input, entries) => {
     const transfer = new DataTransfer();
     entries.forEach((entry) => {
@@ -41,6 +43,17 @@ async function chooseDirectory(page, selector, root, prefix = path.basename(root
     input.files = transfer.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
   }, files);
+}
+
+async function waitForDataUpdate(page, label) {
+  await page.waitForFunction(() => {
+    const modal = document.querySelector("#dataUpdateModal");
+    const toast = document.querySelector("#toast");
+    return modal.classList.contains("hidden") || (!toast.classList.contains("hidden") && /失败|错误|不一致/.test(toast.textContent));
+  }, null, { timeout: 120000 });
+  if (!await page.locator("#dataUpdateModal").evaluate((element) => element.classList.contains("hidden"))) {
+    throw new Error(`${label}未完成：${await page.locator("#toast").textContent()}`);
+  }
 }
 
 async function run() {
@@ -56,11 +69,8 @@ async function run() {
 
   const report = {};
   const testVersionName = `E2E 全流程 ${Date.now()}`;
-  let temporaryRoot;
   try {
-    temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zpv-e2e-"));
-    const uploadProject = path.join(temporaryRoot, "project");
-    fs.cpSync(SAMPLE_ROOT, uploadProject, { recursive: true });
+    const uploadProject = SAMPLE_ROOT;
     await page.goto(`${BASE_URL}/`, { waitUntil: "networkidle" });
     await page.waitForSelector("#kpiStrip .kpi-card");
     await page.waitForFunction(() => document.querySelector("#serviceState").textContent.includes("已连接"));
@@ -134,13 +144,11 @@ async function run() {
       fileCount: await card.locator(".tree-file").count()
     };
 
-    const output3 = path.join(temporaryRoot, "output3");
-    fs.cpSync(path.join(uploadProject, "output2"), output3, { recursive: true });
     await card.locator(".add-output").click();
     await page.locator("#newSnapshotName").fill("output3");
-    await chooseDirectory(page, "#dataUpdateFolderInput", output3, "output3");
+    await chooseDirectory(page, "#dataUpdateFolderInput", path.join(uploadProject, "output2"), "output3");
     await page.locator("#confirmDataUpdate").click();
-    await page.locator("#dataUpdateModal").waitFor({ state: "hidden", timeout: 120000 });
+    await waitForDataUpdate(page, "添加 output3");
     const refreshedCard = page.locator(".dataset-card").filter({ hasText: testVersionName });
     await refreshedCard.waitFor();
     report.addOutput = {
@@ -153,6 +161,23 @@ async function run() {
     await page.locator("#confirmDataUpdate").click();
     await page.locator("#dataUpdateModal").waitFor({ state: "hidden", timeout: 120000 });
     report.updateInput = { success: true };
+
+    const beforeReplacementCard = page.locator(".dataset-card").filter({ hasText: testVersionName });
+    await beforeReplacementCard.locator(".full-replace").click();
+    await page.waitForSelector("#dataUpdateModal:not(.hidden)");
+    const replacementTitle = await page.locator("#dataUpdateTitle").textContent();
+    await chooseDirectory(page, "#dataUpdateFolderInput", SAMPLE_ROOT, "replacement-project", (relative) => !relative.startsWith("output2/"));
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#confirmDataUpdate").click();
+    await page.locator("#dataUpdateModal").waitFor({ state: "hidden", timeout: 120000 });
+    const replacedCard = page.locator(".dataset-card").filter({ hasText: testVersionName });
+    await replacedCard.waitFor();
+    report.fullReplace = {
+      title: replacementTitle,
+      snapshotRows: await replacedCard.locator(".snapshot-row").count(),
+      output2Removed: !(await replacedCard.textContent()).includes("output2/"),
+      output3Removed: !(await replacedCard.textContent()).includes("output3/")
+    };
 
     const finalCard = page.locator(".dataset-card").filter({ hasText: testVersionName });
     await finalCard.locator(".show-report").first().click();
@@ -171,19 +196,19 @@ async function run() {
     report.externalRequests = externalRequests;
   } finally {
     await browser.close();
-    if (temporaryRoot) fs.rmSync(temporaryRoot, { recursive: true, force: true });
   }
 
   const passed = report.initial.kpis === 8 && report.initial.layers === 5 && report.initial.canvasReady && !report.initial.containsNaN &&
     report.search.detailVisible && report.styles.linePattern === "dashdot" && report.styles.lineColor === "#ff3366" &&
     report.compare.metrics === 3 && report.directory.inputVisible && report.directory.output2Visible &&
     report.addOutput.output3Visible && report.addOutput.snapshotRows === 3 && report.updateInput.success &&
+    report.fullReplace.title.includes("替换完整数据集") && report.fullReplace.snapshotRows === 1 && report.fullReplace.output2Removed && report.fullReplace.output3Removed &&
     report.deleteVersion.removedFromCatalog && browserErrors.length === 0 && externalRequests.length === 0;
   console.log(JSON.stringify({ passed, report }, null, 2));
   if (!passed) process.exitCode = 1;
 }
 
 run().catch((error) => {
-  console.error(error.stack || error);
+  console.error(error?.stack || String(error));
   process.exitCode = 1;
 });

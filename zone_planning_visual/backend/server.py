@@ -10,6 +10,7 @@ import gzip
 import json
 import mimetypes
 import re
+import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -95,6 +96,7 @@ class ZonePlanningRequestHandler(BaseHTTPRequestHandler):
         except FileNotFoundError as error:
             self._send_json({"error": str(error)}, HTTPStatus.NOT_FOUND)
         except Exception as error:  # pylint: disable=broad-exception-caught
+            traceback.print_exc()
             self._send_json({"error": f"服务内部错误：{error}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _handle_api(self, method: str, path: str, query: Dict[str, list[str]]) -> None:
@@ -162,7 +164,18 @@ class ZonePlanningRequestHandler(BaseHTTPRequestHandler):
 
         session_commit_match = re.fullmatch(r"/api/upload-sessions/([a-f0-9]{32})/commit", path)
         if method == "POST" and session_commit_match:
-            commit = self.app.storage.commit_upload_session(session_commit_match.group(1))
+            session_id = session_commit_match.group(1)
+            session = self.app.storage.get_upload_session(session_id)
+            if session.get("mode") == "full-replace":
+                candidate = self.app.storage.full_replacement_candidate(session_id)
+                validation = self.app.parser.validate_files_root(candidate)
+                if validation.get("status") != "ready":
+                    self.app.storage.discard_upload_session(session_id)
+                    issues = validation.get("errors") or validation.get("warnings") or []
+                    detail = str(issues[0].get("message", "未发现可用方案")) if issues else "未发现可用方案"
+                    self._send_json({"error": f"完整数据集校验失败：{detail}", "report": validation}, HTTPStatus.UNPROCESSABLE_ENTITY)
+                    return
+            commit = self.app.storage.commit_upload_session(session_id)
             report = self.app.parser.parse(str(commit["versionId"]))
             status = HTTPStatus.OK if report.get("status") == "ready" else HTTPStatus.UNPROCESSABLE_ENTITY
             self._send_json({"commit": commit, "report": report, "version": self.app.storage.get_version(str(commit["versionId"]))}, status)
