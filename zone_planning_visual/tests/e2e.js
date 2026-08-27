@@ -82,6 +82,17 @@ async function run() {
       canvasReady: await page.locator("#mapCanvas").evaluate((canvas) => canvas.width > 1000 && canvas.height > 400),
       containsNaN: (await page.locator("#kpiStrip").textContent()).includes("NaN")
     };
+    report.configMigration = await page.evaluate(() => {
+      const legacy = saveLayerConfiguration();
+      legacy.schemaVersion = 3;
+      legacy.derivedLayers = [];
+      applyLayerConfiguration(legacy);
+      const migrated = JSON.parse(localStorage.getItem("zone-planning-layer-config-v2"));
+      return {
+        schemaVersion: migrated.schemaVersion,
+        hasDefaultLongLinkRule: migrated.derivedLayers.some((layer) => layer.id === "derived-default-long-links")
+      };
+    });
 
     await page.locator(".panel-tab[data-tab='search']").click();
     await page.locator("#searchInput").fill("天河区");
@@ -98,12 +109,21 @@ async function run() {
     await page.locator("[data-base-shape='business']").selectOption("square");
     await page.locator("[data-base-size='business']").fill("6");
     await page.locator("[data-style-type='line']").click();
+    const longLinkRule = page.locator("#styleRuleList .style-rule").filter({ hasText: "超长收敛链路" });
+    await longLinkRule.locator("[data-edit-style-layer]").click();
+    await page.locator("#ruleConditions [data-condition-value]").fill("8000");
+    await page.locator("#ruleColor").fill("#e11d48");
+    await page.locator("#ruleLinePattern").selectOption("dashed");
+    await page.locator("#saveStyleRule").click();
     await page.locator("[data-line-pattern]").selectOption("dashdot");
     await page.locator("[data-base-color='links']").fill("#ff3366");
     report.styles = await page.evaluate(() => ({
       pointShape: document.querySelector("[data-style-type='point']") ? "square" : "missing",
       linePattern: document.querySelector("[data-line-pattern]").value,
-      lineColor: document.querySelector("[data-base-color='links']").value
+      lineColor: document.querySelector("[data-base-color='links']").value,
+      longLinkRule: JSON.parse(localStorage.getItem("zone-planning-layer-config-v2")).derivedLayers.find((layer) => layer.id === "derived-default-long-links"),
+      longLinkLegend: [...document.querySelectorAll("#legendContent .legend-row")].some((row) => row.textContent.includes("超长收敛链路") && row.textContent.includes("8000")),
+      longLinkQuickFilter: document.getElementById("longLinkQuickSummary").textContent
     }));
 
     await page.locator("#snapshotSelect").selectOption("output2");
@@ -198,8 +218,11 @@ async function run() {
     await browser.close();
   }
 
-  const passed = report.initial.kpis === 8 && report.initial.layers === 5 && report.initial.canvasReady && !report.initial.containsNaN &&
+  const passed = report.initial.kpis === 8 && report.initial.layers === 6 && report.initial.canvasReady && !report.initial.containsNaN &&
+    report.configMigration.schemaVersion === 4 && report.configMigration.hasDefaultLongLinkRule &&
     report.search.detailVisible && report.styles.linePattern === "dashdot" && report.styles.lineColor === "#ff3366" &&
+    report.styles.longLinkRule?.conditions?.[0]?.value === "8000" && report.styles.longLinkRule?.style?.color === "#e11d48" &&
+    report.styles.longLinkRule?.style?.pattern === "dashed" && report.styles.longLinkLegend && report.styles.longLinkQuickFilter.includes("8000") &&
     report.compare.metrics === 3 && report.directory.inputVisible && report.directory.output2Visible &&
     report.addOutput.output3Visible && report.addOutput.snapshotRows === 3 && report.updateInput.success &&
     report.fullReplace.title.includes("替换完整数据集") && report.fullReplace.snapshotRows === 1 && report.fullReplace.output2Removed && report.fullReplace.output3Removed &&

@@ -27,6 +27,26 @@ async function run() {
     const renamed = await firstName.inputValue() === "客户业务点";
 
     await page.locator(".panel-tab[data-tab='style']").click();
+    await page.locator("[data-style-type='line']").click();
+    const defaultLongLinkRule = page.locator("#styleRuleList .style-rule").filter({ hasText: "超长收敛链路" });
+    await defaultLongLinkRule.locator("[data-edit-style-layer]").click();
+    await page.locator("#ruleConditions [data-condition-value]").fill("8000");
+    await page.locator("#ruleColor").fill("#e11d48");
+    await page.locator("#ruleLinePattern").selectOption("dashed");
+    await page.locator("#saveStyleRule").click();
+    const longLinkConfiguration = await page.evaluate(() => {
+      const layer = state.derivedLayers.find((item) => item.id === "derived-default-long-links");
+      return { threshold: layer.conditions[0].value, color: layer.style.color, pattern: layer.style.pattern, quickFilter: document.getElementById("longLinkQuickSummary").textContent, legend: document.getElementById("legendContent").textContent };
+    });
+    const v4Deletion = await page.evaluate(() => {
+      const original = saveLayerConfiguration();
+      const withoutDefault = { ...original, derivedLayers: original.derivedLayers.filter((layer) => layer.id !== "derived-default-long-links") };
+      applyLayerConfiguration(withoutDefault);
+      const result = { recreated: state.derivedLayers.some((layer) => layer.id === "derived-default-long-links"), quickFilterDisabled: document.querySelector("[data-filter='long']").disabled, quickFilterText: document.getElementById("longLinkQuickSummary").textContent };
+      applyLayerConfiguration(original);
+      return result;
+    });
+    await page.locator("[data-style-type='point']").click();
     await page.locator("#openStyleModal").click();
     const initialConditions = await page.locator("#ruleConditions .condition-row").count();
     await page.locator("#ruleConditions .condition-row").first().locator("button").click();
@@ -58,7 +78,7 @@ async function run() {
     const derivedInLayers = await derivedLayer.count() === 1;
     const derivedCountText = await derivedLayer.locator(".layer-name span").textContent();
     await derivedLayer.locator("[data-opacity]").fill("80");
-    const derivedTransparency = await page.evaluate(() => ({ slider: Number(document.querySelector('.derived-layer [data-opacity]').value), internalOpacity: state.derivedLayers[0].opacity }));
+    const derivedTransparency = await page.evaluate(() => ({ slider: Number(document.querySelector('.derived-layer:last-child [data-opacity]').value), internalOpacity: state.derivedLayers.find((layer) => layer.name === "E2E 已编辑派生图层").opacity }));
     await page.locator("[data-opacity='business']").fill("70");
     const baseTransparency = await page.evaluate(() => ({ slider: Number(document.querySelector("[data-opacity='business']").value), internalOpacity: state.opacity.business }));
 
@@ -77,9 +97,10 @@ async function run() {
     const importRestored = await derivedLayer.locator(".layer-name-input").inputValue() === "E2E 已编辑派生图层";
     const v2Migration = await page.evaluate(() => {
       const current = JSON.parse(localStorage.getItem("zone-planning-layer-config-v2"));
-      const legacy = { schemaVersion: 2, layerNames: current.layerNames, layers: current.layers, opacity: { business: 0.42 }, baseStyles: current.baseStyles, derivedLayers: current.derivedLayers.map(({ transparency, ...layer }) => ({ ...layer, opacity: 0.66 })) };
+      const legacyLayers = current.derivedLayers.filter((layer) => layer.id !== "derived-default-long-links").map(({ transparency, ...layer }) => ({ ...layer, opacity: 0.66 }));
+      const legacy = { schemaVersion: 2, layerNames: current.layerNames, layers: current.layers, opacity: { business: 0.42 }, baseStyles: current.baseStyles, derivedLayers: legacyLayers };
       applyLayerConfiguration(legacy);
-      return { businessOpacity: state.opacity.business, derivedOpacity: state.derivedLayers[0].opacity, savedSchema: JSON.parse(localStorage.getItem("zone-planning-layer-config-v2")).schemaVersion };
+      return { businessOpacity: state.opacity.business, derivedOpacity: state.derivedLayers.find((layer) => layer.name === "E2E 已编辑派生图层").opacity, hasDefaultLongLinkRule: state.derivedLayers.some((layer) => layer.id === "derived-default-long-links"), savedSchema: JSON.parse(localStorage.getItem("zone-planning-layer-config-v2")).schemaVersion };
     });
 
     await page.locator(".panel-tab[data-tab='search']").click();
@@ -95,8 +116,9 @@ async function run() {
     const scroll = await page.locator(".panel-content").evaluate((element) => { element.scrollTop = element.scrollHeight; return { top: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight }; });
     const bodyText = await page.locator("body").textContent();
     const terminologyOk = !bodyText.includes("已有机房") && !bodyText.includes("新增机房") && bodyText.includes("现网机房") && bodyText.includes("新建机房");
-    const result = { renamed, initialConditions, afterDelete, afterAdd, derivedInStyle, editPreloaded, editSaved, sliderLayout, zoomRange, derivedInLayers, derivedCountText, derivedTransparency, baseTransparency, configSchema: downloadedConfig.schemaVersion, configTransparency: downloadedConfig.derivedLayers[0]?.transparency, configDerivedLayers: downloadedConfig.derivedLayers.length, importRestored, v2Migration, glowActive, linkSearch, scroll, terminologyOk, browserErrors, externalRequests };
-    const passed = renamed && initialConditions === 2 && afterDelete === 1 && afterAdd === 2 && derivedInStyle && editPreloaded && editSaved && sliderLayout.inside && zoomRange.minimum === 0.15 && zoomRange.maximum === 80 && derivedInLayers && Math.abs(derivedTransparency.internalOpacity - 0.2) < 0.001 && Math.abs(baseTransparency.internalOpacity - 0.3) < 0.001 && downloadedConfig.schemaVersion === 3 && Math.abs(downloadedConfig.derivedLayers[0].transparency - 0.8) < 0.001 && downloadedConfig.derivedLayers.length === 1 && importRestored && Math.abs(v2Migration.businessOpacity - 0.42) < 0.001 && Math.abs(v2Migration.derivedOpacity - 0.66) < 0.001 && v2Migration.savedSchema === 3 && glowActive && linkSearch && scroll.top > 0 && terminologyOk && browserErrors.length === 0 && externalRequests.length === 0;
+    const editedConfigLayer = downloadedConfig.derivedLayers.find((layer) => layer.name === "E2E 已编辑派生图层");
+    const result = { renamed, longLinkConfiguration, v4Deletion, initialConditions, afterDelete, afterAdd, derivedInStyle, editPreloaded, editSaved, sliderLayout, zoomRange, derivedInLayers, derivedCountText, derivedTransparency, baseTransparency, configSchema: downloadedConfig.schemaVersion, configTransparency: editedConfigLayer?.transparency, configDerivedLayers: downloadedConfig.derivedLayers.length, importRestored, v2Migration, glowActive, linkSearch, scroll, terminologyOk, browserErrors, externalRequests };
+    const passed = renamed && longLinkConfiguration.threshold === "8000" && longLinkConfiguration.color === "#e11d48" && longLinkConfiguration.pattern === "dashed" && longLinkConfiguration.quickFilter.includes("8000") && longLinkConfiguration.legend.includes("8000") && !v4Deletion.recreated && v4Deletion.quickFilterDisabled && v4Deletion.quickFilterText === "未配置" && initialConditions === 2 && afterDelete === 1 && afterAdd === 2 && derivedInStyle && editPreloaded && editSaved && sliderLayout.inside && zoomRange.minimum === 0.15 && zoomRange.maximum === 80 && derivedInLayers && Math.abs(derivedTransparency.internalOpacity - 0.2) < 0.001 && Math.abs(baseTransparency.internalOpacity - 0.3) < 0.001 && downloadedConfig.schemaVersion === 4 && Math.abs(editedConfigLayer.transparency - 0.8) < 0.001 && downloadedConfig.derivedLayers.length === 2 && importRestored && Math.abs(v2Migration.businessOpacity - 0.42) < 0.001 && Math.abs(v2Migration.derivedOpacity - 0.66) < 0.001 && v2Migration.hasDefaultLongLinkRule && v2Migration.savedSchema === 4 && glowActive && linkSearch && scroll.top > 0 && terminologyOk && browserErrors.length === 0 && externalRequests.length === 0;
     console.log(JSON.stringify({ passed, result }, null, 2));
     if (!passed) process.exitCode = 1;
   } finally {

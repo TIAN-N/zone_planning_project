@@ -30,6 +30,33 @@ function createDefaultBaseStyles() {
   };
 }
 
+const DEFAULT_LONG_LINK_LAYER_ID = "derived-default-long-links";
+
+function createDefaultDerivedLayers() {
+  return [{
+    id: DEFAULT_LONG_LINK_LAYER_ID,
+    name: "超长收敛链路",
+    source: "links",
+    geometry: "line",
+    logic: "and",
+    conditions: [{ field: "distance", operator: "gt", value: "5000" }],
+    enabled: true,
+    opacity: 0.24,
+    style: { color: "#ff6b7d", size: 0.9, shape: "circle", pattern: "solid" }
+  }];
+}
+
+function migrateDefaultDerivedLayers(layers) {
+  const hasLongLinkRule = layers.some((layer) => layer.id === DEFAULT_LONG_LINK_LAYER_ID || (
+    layer.source === "links" && layer.conditions?.some((condition) => condition.field === "distance" && condition.operator === "gt" && Number(condition.value) === 5000)
+  ));
+  return hasLongLinkRule ? layers : [...createDefaultDerivedLayers(), ...layers];
+}
+
+function defaultLongLinkLayer() {
+  return state.derivedLayers.find((layer) => layer.id === DEFAULT_LONG_LINK_LAYER_ID) || null;
+}
+
 const state = {
   geojson: null,
   current: { version: "gz-baseline", snapshot: "output", solution: "solution1" },
@@ -38,7 +65,7 @@ const state = {
   filter: null,
   selected: null,
   styleType: "point",
-  derivedLayers: [],
+  derivedLayers: createDefaultDerivedLayers(),
   layerNames: { business: "业务点", existingRooms: "现网机房", newRooms: "新建机房", links: "收敛链路", polygons: "行政区 Polygon" },
   remoteDataCache: new Map(),
   selectedNewVersionFiles: [],
@@ -54,21 +81,6 @@ let editingDerivedLayerId = null;
 const EMPTY_DATASET = {
   key: "empty", context: {}, districts: [], businesses: [], existingRooms: [], newRooms: [], rooms: [], links: [],
   metrics: { rooms: 0, existingRooms: 0, newRooms: 0, businesses: 0, converged: 0, unconverged: 0, abnormal: 0, averageDistance: 0, siteSelectCost: null }
-};
-
-const STYLE_DEFAULTS = {
-  point: [
-    { name: "家庭业务", color: "#44d2cb", condition: "TYPE = home", enabled: true },
-    { name: "企业业务", color: "#ffac66", condition: "TYPE = enterprises", enabled: true },
-    { name: "基站业务", color: "#b28cff", condition: "TYPE = base_station", enabled: true }
-  ],
-  line: [
-    { name: "正常收敛", color: "#5ca6c5", condition: "DISTANCE ≤ 5 km", enabled: true },
-    { name: "超长收敛", color: "#ff6b7d", condition: "DISTANCE > 5 km", enabled: true }
-  ],
-  polygon: [
-    { name: "按 Cluster 分类", color: "#36c8bb", condition: "cluster_name 分类色板", enabled: true }
-  ]
 };
 
 const LAYER_CONFIG_STORAGE_KEY = "zone-planning-layer-config-v2";
@@ -135,20 +147,21 @@ function conditionSummary(layer) {
 function saveLayerConfiguration(showMessage = false) {
   const transparency = Object.fromEntries(Object.entries(state.opacity).map(([key, opacity]) => [key, 1 - opacity]));
   const derivedLayers = state.derivedLayers.map((layer) => { const { opacity, ...rest } = layer; return { ...rest, transparency: 1 - opacity }; });
-  const payload = { schemaVersion: 3, layerNames: state.layerNames, layers: state.layers, transparency, baseStyles: state.baseStyles, derivedLayers };
+  const payload = { schemaVersion: 4, layerNames: state.layerNames, layers: state.layers, transparency, baseStyles: state.baseStyles, derivedLayers };
   localStorage.setItem(LAYER_CONFIG_STORAGE_KEY, JSON.stringify(payload));
   if (showMessage) showToast("图层与样式配置已保存到当前浏览器");
   return payload;
 }
 
 function applyLayerConfiguration(payload) {
-  if (!payload || ![2, 3].includes(payload.schemaVersion) || !payload.layerNames || !payload.baseStyles || !Array.isArray(payload.derivedLayers)) throw new Error("配置文件格式不正确或版本不受支持");
+  if (!payload || ![2, 3, 4].includes(payload.schemaVersion) || !payload.layerNames || !payload.baseStyles || !Array.isArray(payload.derivedLayers)) throw new Error("配置文件格式不正确或版本不受支持");
   state.layerNames = { ...state.layerNames, ...payload.layerNames };
   state.layers = { ...state.layers, ...payload.layers };
-  const importedOpacity = payload.schemaVersion === 3 ? Object.fromEntries(Object.entries(payload.transparency || {}).map(([key, transparency]) => [key, 1 - Number(transparency)])) : payload.opacity;
+  const importedOpacity = payload.schemaVersion >= 3 ? Object.fromEntries(Object.entries(payload.transparency || {}).map(([key, transparency]) => [key, 1 - Number(transparency)])) : payload.opacity;
   state.opacity = { ...state.opacity, ...importedOpacity };
   state.baseStyles = { ...createDefaultBaseStyles(), ...payload.baseStyles };
-  state.derivedLayers = payload.derivedLayers.map((layer) => ({ ...layer, enabled: layer.enabled !== false, opacity: payload.schemaVersion === 3 ? 1 - Number(layer.transparency ?? 0.1) : (Number.isFinite(layer.opacity) ? layer.opacity : 0.9) }));
+  const importedLayers = payload.derivedLayers.map((layer) => ({ ...layer, enabled: layer.enabled !== false, opacity: payload.schemaVersion >= 3 ? 1 - Number(layer.transparency ?? 0.1) : (Number.isFinite(layer.opacity) ? layer.opacity : 0.9) }));
+  state.derivedLayers = payload.schemaVersion < 4 ? migrateDefaultDerivedLayers(importedLayers) : importedLayers;
   saveLayerConfiguration();
   renderLayers(); renderStyleRules(); renderLegend(); redrawMaps();
 }
@@ -622,7 +635,10 @@ class MapView {
   isHighlighted(object) {
     if (!state.filter) return true;
     if (state.filter === "unconverged") return object.type === "business" && object.status === "unconverged";
-    if (state.filter === "long") return object.type === "link" && object.distance > 5000 || object.type === "business" && object.distance > 5000;
+    if (state.filter === "long") {
+      const layer = defaultLongLinkLayer();
+      return Boolean(layer) && ["link", "business"].includes(object.type) && matchesDerivedLayer(object, layer);
+    }
     if (state.filter === "enterprise") return object.businessType === "enterprises";
     if (state.filter === "newroom") return object.type === "room" && object.roomKind === "new";
     if (state.filter === "highvalue") return object.type === "business" && object.users >= 100;
@@ -674,12 +690,11 @@ class MapView {
         const [x1, y1] = this.worldToScreen(link.source.coord);
         const [x2, y2] = this.worldToScreen(link.sink.coord);
         if ((x1 < -50 && x2 < -50) || (x1 > this.width + 50 && x2 > this.width + 50) || (y1 < -50 && y2 < -50) || (y1 > this.height + 50 && y2 > this.height + 50)) return;
-        const customLong = link.distance > 5000;
         const customLinkStyle = derivedStyle(link, "links");
         if (!state.layers.links && !customLinkStyle) return;
-        const linkColor = customLinkStyle?.color || (customLong ? "#ff6b7d" : linkBase.color);
+        const linkColor = customLinkStyle?.color || linkBase.color;
         const pattern = customLinkStyle?.pattern || linkBase.pattern;
-        const width = customLinkStyle?.size || (customLong ? Math.max(0.9, linkBase.width) : linkBase.width);
+        const width = customLinkStyle?.size || linkBase.width;
         const configuredOpacity = customLinkStyle?.opacity ?? state.opacity.links;
         const alpha = active ? configuredOpacity : .025 * configuredOpacity;
         const styleKey = `${linkColor}|${pattern}|${width}|${alpha}`;
@@ -964,8 +979,13 @@ function renderLegend() {
   if (state.layers.newRooms) rows.push([state.baseStyles.newRooms.color, state.layerNames.newRooms, data.newRooms.length]);
   if (state.layers.links) rows.push([state.baseStyles.links.color, `${state.layerNames.links} · ${{solid:"实线",dashed:"虚线",dotted:"点线",dashdot:"点划线"}[state.baseStyles.links.pattern]}`, data.links.length]);
   if (state.layers.polygons) [...new Set(data.districts.map((item) => item.cluster))].forEach((cluster) => rows.push([CLUSTER_COLORS[cluster], cluster, data.districts.filter((item) => item.cluster === cluster).length]));
-  state.derivedLayers.filter((layer) => layer.enabled).forEach((layer) => rows.push([layer.style.color, layer.name, derivedCount(layer, data)]));
+  state.derivedLayers.filter((layer) => layer.enabled).forEach((layer) => rows.push([layer.style.color, `${layer.name} · ${conditionSummary(layer)}`, derivedCount(layer, data)]));
   document.getElementById("legendContent").innerHTML = rows.map(([color, name, count]) => `<div class="legend-row"><i style="background:${color}"></i><span>${name}</span><small>${count}</small></div>`).join("");
+  const longLayer = defaultLongLinkLayer();
+  const longButton = document.querySelector("[data-filter='long']");
+  document.getElementById("longLinkQuickSummary").textContent = longLayer ? conditionSummary(longLayer) : "未配置";
+  longButton.disabled = !longLayer;
+  if (!longLayer && state.filter === "long") setFilter(null);
 }
 
 function renderStyleRules() {
@@ -1180,9 +1200,10 @@ function performSearch(query) {
 }
 
 function setFilter(filter) {
+  if (filter === "long" && !defaultLongLinkLayer()) return;
   state.filter = state.filter === filter ? null : filter;
   document.querySelectorAll(".quick-filter").forEach((button) => button.classList.toggle("active", button.dataset.filter === state.filter));
-  const labels = { unconverged: "未收敛业务点", long: "收敛距离 > 5 km", enterprise: "企业业务", newroom: "新建机房", highvalue: "USER_NUMBER ≥ 100" };
+  const labels = { unconverged: "未收敛业务点", long: defaultLongLinkLayer() ? conditionSummary(defaultLongLinkLayer()) : "超长链路未配置", enterprise: "企业业务", newroom: "新建机房", highvalue: "USER_NUMBER ≥ 100" };
   document.getElementById("activeFilterSummary").textContent = state.filter ? `当前筛选：${labels[state.filter]}` : "当前未启用筛选";
   redrawMaps();
 }
@@ -1311,7 +1332,7 @@ function bindUI() {
     const actionText = existing ? "已更新" : "已创建";
     editingDerivedLayerId = null; saveLayerConfiguration(); styleModal.classList.add("hidden"); renderLayers(); renderStyleRules(); renderLegend(); redrawMaps(); showToast(`数据图层“${name}”${actionText}`);
   });
-  document.getElementById("resetStyles").addEventListener("click", () => { state.derivedLayers = []; state.baseStyles = createDefaultBaseStyles(); state.opacity.polygons = state.baseStyles.polygons.fillOpacity; saveLayerConfiguration(); renderLayers(); renderStyleRules(); renderLegend(); redrawMaps(); showToast("已恢复默认样式并清除派生图层"); });
+  document.getElementById("resetStyles").addEventListener("click", () => { state.derivedLayers = createDefaultDerivedLayers(); state.baseStyles = createDefaultBaseStyles(); state.opacity.polygons = state.baseStyles.polygons.fillOpacity; saveLayerConfiguration(); renderLayers(); renderStyleRules(); renderLegend(); redrawMaps(); showToast("已恢复默认样式和超长收敛链路规则"); });
 
   document.querySelectorAll(".export-layer-config").forEach((button) => button.addEventListener("click", exportLayerConfiguration));
   document.querySelectorAll(".import-layer-config").forEach((button) => button.addEventListener("click", () => document.getElementById("layerConfigInput").click()));

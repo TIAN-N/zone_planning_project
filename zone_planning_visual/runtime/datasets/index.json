@@ -233,6 +233,214 @@
           "solutions": 6
         }
       }
+    },
+    {
+      "id": "test1-584806e5",
+      "name": "test1-测试",
+      "note": "基于广州 11 区人口密度构造的综区规划演示数据",
+      "status": "ready",
+      "createdAt": "2026-08-18T09:32:24+08:00",
+      "updatedAt": "2026-08-18T12:43:28+08:00",
+      "sizeBytes": 1502883,
+      "snapshots": [
+        {
+          "name": "output",
+          "solutions": [
+            {
+              "name": "solution1",
+              "metrics": {
+                "rooms": 30,
+                "existingRooms": 30,
+                "newRooms": 0,
+                "businesses": 1000,
+                "converged": 51,
+                "unconverged": 949,
+                "abnormal": 0,
+                "averageDistance": 112.48784313725487,
+                "siteSelectCost": 86448.806926
+              },
+              "warnings": 0
+            },
+            {
+              "name": "solution2",
+              "metrics": {
+                "rooms": 30,
+                "existingRooms": 30,
+                "newRooms": 0,
+                "businesses": 1000,
+                "converged": 51,
+                "unconverged": 949,
+                "abnormal": 0,
+                "averageDistance": 112.34188235294116,
+                "siteSelectCost": 86374.367239
+              },
+              "warnings": 0
+            }
+          ]
+        }
+      ],
+      "warnings": 0,
+      "errors": 0,
+      "stats": {
+        "polygons": 1,
+        "businesses": 1000,
+        "existingRooms": 30,
+        "snapshots": 1,
+        "solutions": 2
+      },
+      "parseReport": {
+        "status": "ready",
+        "errors": [],
+        "warnings": [],
+        "snapshots": [
+          {
+            "name": "output",
+            "solutions": [
+              {
+                "name": "solution1",
+                "metrics": {
+                  "rooms": 30,
+                  "existingRooms": 30,
+                  "newRooms": 0,
+                  "businesses": 1000,
+                  "converged": 51,
+                  "unconverged": 949,
+                  "abnormal": 0,
+                  "averageDistance": 112.48784313725487,
+                  "siteSelectCost": 86448.806926
+                },
+                "warnings": 0
+              },
+              {
+                "name": "solution2",
+                "metrics": {
+                  "rooms": 30,
+                  "existingRooms": 30,
+                  "newRooms": 0,
+                  "businesses": 1000,
+                  "converged": 51,
+                  "unconverged": 949,
+                  "abnormal": 0,
+                  "averageDistance": 112.34188235294116,
+                  "siteSelectCost": 86374.367239
+                },
+                "warnings": 0
+              }
+            ]
+          }
+        ],
+        "stats": {
+          "polygons": 1,
+          "businesses": 1000,
+          "existingRooms": 30,
+          "snapshots": 1,
+          "solutions": 2
+        }
+      }
+    },
+    {
+      "id": "test4-d5e72206",
+      "name": "test4-测试",
+      "note": "30机房，1000业务点问题场景",
+      "status": "ready",
+      "createdAt": "2026-08-18T09:34:08+08:00",
+      "updatedAt": "2026-08-18T14:24:01+08:00",
+      "sizeBytes": 6321483,
+      "snapshots": [
+        {
+          "name": "output",
+          "solutions": [
+            {
+              "name": "solution1",
+              "metrics": {
+                "rooms": 30,
+                "existingRooms": 30,
+                "newRooms": 0,
+                "businesses": 4000,
+                "converged": 697,
+                "unconverged": 3303,
+                "abnormal": 0,
+                "averageDistance": 148.20353371592535,
+                "siteSelectCost": 1828710.694873
+              },
+              "warnings": 0
+            },
+            {
+              "name": "solution2",
+              "metrics": {
+                "rooms": 30,
+                "existingRooms": 30,
+                "newRooms": 0,
+                "businesses": 4000,
+                "converged": 693,
+                "unconverged": 3307,
+                "abnormal": 0,
+                "averageDistance": 147.31890331890327,
+                "siteSelectCost": 1826652.066075
+              },
+              "warnings": 0
+            }
+          ]
+        }
+      ],
+      "warnings": 0,
+      "errors": 0,
+      "stats": {
+        "polygons": 1,
+        "businesses": 4000,
+        "existingRooms": 30,
+        "snapshots": 1,
+        "solutions": 2
+      },
+      "parseReport": {
+        "status": "ready",
+        "errors": [],
+        "warnings": [],
+        "snapshots": [
+          {
+            "name": "output",
+            "solutions": [
+              {
+                "name": "solution1",
+                "metrics": {
+                  "rooms": 30,
+                  "existingRooms": 30,
+                  "newRooms": 0,
+                  "businesses": 4000,
+                  "converged": 697,
+                  "unconverged": 3303,
+                  "abnormal": 0,
+                  "averageDistance": 148.20353371592535,
+                  "siteSelectCost": 1828710.694873
+                },
+                "warnings": 0
+              },
+              {
+                "name": "solution2",
+                "metrics": {
+                  "rooms": 30,
+                  "existingRooms": 30,
+                  "newRooms": 0,
+                  "businesses": 4000,
+                  "converged": 693,
+                  "unconverged": 3307,
+                  "abnormal": 0,
+                  "averageDistance": 147.31890331890327,
+                  "siteSelectCost": 1826652.066075
+                },
+                "warnings": 0
+              }
+            ]
+          }
+        ],
+        "stats": {
+          "polygons": 1,
+          "businesses": 4000,
+          "existingRooms": 30,
+          "snapshots": 1,
+          "solutions": 2
+        }
+      }
     }
   ]
 }
