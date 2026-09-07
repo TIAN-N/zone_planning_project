@@ -59,6 +59,12 @@
               <div class="panel-heading"><div><h2>地图图层</h2><p>重命名、显隐与透明度</p></div><button id="resetView" class="mini-btn">适配全图</button></div>
               <div class="config-actions"><button class="mini-btn export-layer-config">↓ 保存配置</button><button class="mini-btn import-layer-config">↑ 上传配置</button></div>
               <div id="layerList" class="layer-list"></div>
+              <div class="room-label-settings">
+                <div><b>机房名称标签</b><button id="toggleRoomLabels" class="toggle on" title="显示或隐藏机房名称标签"></button></div>
+                <label><span>字号</span><input id="roomLabelFontSize" type="range" min="8" max="14" step="1" value="10"><output id="roomLabelFontSizeValue">10px</output></label>
+                <label><span>显示密度</span><input id="roomLabelDensity" type="range" min="40" max="160" step="10" value="100"><output id="roomLabelDensityValue">100%</output></label>
+                <label><span>颜色</span><input id="roomLabelColor" type="color" value="#dcecf4"></label>
+              </div>
               <div class="divider"></div>
               <div class="legend-header"><span>当前图例</span><button id="collapseLegend" class="text-btn">收起</button></div>
               <div id="legendContent" class="legend-content"></div>
@@ -135,7 +141,9 @@
             <span></span>
             <button id="fitBounds" title="适配全图">⌂</button>
             <button id="toggleLines" class="active" title="收敛链路显隐">⌁</button>
+            <button id="measureDistance" title="测量两点球面直线距离">↔</button>
           </div>
+          <div id="measurementHud" class="measurement-hud hidden"><div><span id="measurementModeText">点击地图选择起点</span><div id="measurementResult"></div></div><button id="clearMeasurement" type="button">清除</button></div>
           <div class="map-compass"><b>N</b><span></span></div>
           <div class="map-footnote">
             <span id="cursorCoords">113.2644°E, 23.1291°N</span>
@@ -159,7 +167,7 @@
         <button class="btn btn-primary open-upload-secondary">＋ 新建版本</button>
       </div>
       <div class="dataset-stats"><div><span>可用版本</span><b>2</b></div><div><span>输出快照</span><b>4</b></div><div><span>规划方案</span><b>12</b></div><div><span>本地占用</span><b>28.4 MB</b></div></div>
-      <div class="dataset-toolbar"><div class="search-box wide"><span>⌕</span><input placeholder="搜索版本名称"></div><div><button class="mini-btn active">全部</button><button class="mini-btn">可用</button><button class="mini-btn">有警告</button></div></div>
+      <div class="dataset-toolbar"><div class="search-box wide"><span>⌕</span><input placeholder="搜索版本名称"></div><div><button id="refreshDatasets" class="mini-btn">↻ 刷新版本</button><button class="mini-btn active">全部</button><button class="mini-btn">可用</button><button class="mini-btn">有警告</button></div></div>
       <div id="datasetCards" class="dataset-grid"></div>
     </main>
   </div>

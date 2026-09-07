@@ -14,11 +14,8 @@ const POPULATION_2024 = {
   "增城区": { area: 1616.47, population: 159.97, density: 990 }
 };
 
-const DISTRICT_COLORS = ["#2dc5b8", "#6aa8ff", "#ab8bfa", "#f49a66", "#74d99f", "#e9c85c", "#e56d93", "#4eb6d8"];
-const CLUSTER_COLORS = {
-  "中心城区": "#36c8bb", "东部增长极": "#6f92f8", "北部生态带": "#76c989", "南部湾区": "#b184f2",
-  "中心西片": "#2fc6b0", "中心东片": "#54a8e8", "东部产业带": "#e1b858", "北部发展带": "#79bd89", "南部创新带": "#c07ae5"
-};
+const SOLUTION_GROUP_COLORS = ["#8fd3c7", "#a9c7ec", "#c8b5e8", "#f2c6a8", "#acd9b8", "#eadb98", "#efb7c5", "#add8e6", "#d4c4e8", "#c8d6a2", "#f0d3ac", "#b9cee3"];
+const UNGROUPED_POLYGON_COLOR = "#cbd5df";
 
 function createDefaultBaseStyles() {
   return {
@@ -71,6 +68,8 @@ const state = {
   selectedNewVersionFiles: [],
   serviceReady: false,
   baseStyles: createDefaultBaseStyles(),
+  roomLabels: { enabled: true, fontSize: 10, density: 100, color: "#dcecf4" },
+  measurement: { active: false, points: [], hover: null },
   compare: false,
   dataCache: new Map()
 };
@@ -89,7 +88,7 @@ const CONDITION_FIELDS = {
   existingRooms: [["level","机房级别"],["propertyRight","产权"],["relatedCount","收敛业务数"],["district","行政区"],["cluster","Cluster"],["id","机房 ID"],["name","机房名称"]],
   newRooms: [["level","机房级别"],["cost","建设成本"],["relatedCount","收敛业务数"],["district","行政区"],["cluster","Cluster"],["id","机房 ID"],["name","机房名称"]],
   links: [["distance","收敛距离（米）"],["businessType","业务类型"],["district","行政区"],["cluster","Cluster"],["sourceId","源业务点 ID"],["sinkId","目标机房 ID"]],
-  polygons: [["density","人口密度"],["population","常住人口"],["area","面积"],["category","区域类别"],["cluster","Cluster"],["id","Polygon ID"],["name","行政区名称"]]
+    polygons: [["solutionGroup","综区分组编号"],["clusterName","Cluster 名称"],["density","人口密度"],["population","常住人口"],["area","面积"],["category","区域类别"],["id","Polygon ID"],["name","行政区名称"]]
 };
 const CONDITION_OPERATORS = [["eq","等于"],["neq","不等于"],["gt","大于"],["gte","大于等于"],["lt","小于"],["lte","小于等于"],["contains","包含"],["in","属于（逗号分隔）"]];
 
@@ -147,7 +146,7 @@ function conditionSummary(layer) {
 function saveLayerConfiguration(showMessage = false) {
   const transparency = Object.fromEntries(Object.entries(state.opacity).map(([key, opacity]) => [key, 1 - opacity]));
   const derivedLayers = state.derivedLayers.map((layer) => { const { opacity, ...rest } = layer; return { ...rest, transparency: 1 - opacity }; });
-  const payload = { schemaVersion: 4, layerNames: state.layerNames, layers: state.layers, transparency, baseStyles: state.baseStyles, derivedLayers };
+  const payload = { schemaVersion: 4, layerNames: state.layerNames, layers: state.layers, transparency, baseStyles: state.baseStyles, roomLabels: state.roomLabels, derivedLayers };
   localStorage.setItem(LAYER_CONFIG_STORAGE_KEY, JSON.stringify(payload));
   if (showMessage) showToast("图层与样式配置已保存到当前浏览器");
   return payload;
@@ -160,10 +159,11 @@ function applyLayerConfiguration(payload) {
   const importedOpacity = payload.schemaVersion >= 3 ? Object.fromEntries(Object.entries(payload.transparency || {}).map(([key, transparency]) => [key, 1 - Number(transparency)])) : payload.opacity;
   state.opacity = { ...state.opacity, ...importedOpacity };
   state.baseStyles = { ...createDefaultBaseStyles(), ...payload.baseStyles };
+  state.roomLabels = { ...state.roomLabels, ...(payload.roomLabels || {}) };
   const importedLayers = payload.derivedLayers.map((layer) => ({ ...layer, enabled: layer.enabled !== false, opacity: payload.schemaVersion >= 3 ? 1 - Number(layer.transparency ?? 0.1) : (Number.isFinite(layer.opacity) ? layer.opacity : 0.9) }));
   state.derivedLayers = payload.schemaVersion < 4 ? migrateDefaultDerivedLayers(importedLayers) : importedLayers;
   saveLayerConfiguration();
-  renderLayers(); renderStyleRules(); renderLegend(); redrawMaps();
+  renderLayers(); renderStyleRules(); renderLegend(); syncRoomLabelControls(); redrawMaps();
 }
 
 function loadSavedLayerConfiguration() {
@@ -278,6 +278,31 @@ function getClusterName(district, solution) {
   return "南部湾区";
 }
 
+function getSolutionGroup(district, solution) {
+  const groupNames = {
+    solution1: ["中心城区", "东部增长极", "北部生态带", "南部湾区"],
+    solution2: ["中心西片", "中心东片", "东部产业带", "北部发展带", "南部创新带"],
+    solution3: ["中心西片", "东部增长极", "北部发展带", "南部湾区"]
+  };
+  const names = groupNames[solution] || groupNames.solution3;
+  return String(names.indexOf(getClusterName(district, solution)));
+}
+
+function solutionGroupColor(group) {
+  const value = String(group ?? "").trim();
+  if (!value) return UNGROUPED_POLYGON_COLOR;
+  const numeric = Number(value);
+  if (Number.isInteger(numeric) && numeric >= 0) return SOLUTION_GROUP_COLORS[numeric % SOLUTION_GROUP_COLORS.length];
+  let hash = 0;
+  for (const character of value) hash = (hash * 31 + character.codePointAt(0)) >>> 0;
+  return SOLUTION_GROUP_COLORS[hash % SOLUTION_GROUP_COLORS.length];
+}
+
+function solutionGroupLabel(group) {
+  const value = String(group ?? "").trim();
+  return value ? `综区分组 ${value}` : "未分组 Polygon";
+}
+
 function generateDataset(context) {
   const key = `${context.version}|${context.snapshot}|${context.solution}`;
   if (state.dataCache.has(key)) return state.dataCache.get(key);
@@ -289,7 +314,7 @@ function generateDataset(context) {
     const name = feature.properties.name;
     return {
       id: String(feature.properties.adcode), type: "polygon", name, feature, index,
-      ...POPULATION_2024[name], cluster: getClusterName(name, context.solution),
+      ...POPULATION_2024[name], cluster: getClusterName(name, context.solution), clusterName: getClusterName(name, context.solution), solutionGroup: getSolutionGroup(name, context.solution),
       category: POPULATION_2024[name].density > 15000 ? "dense_urban" : POPULATION_2024[name].density > 4000 ? "urban" : POPULATION_2024[name].density > 1200 ? "suburban" : "rural"
     };
   });
@@ -463,7 +488,33 @@ async function loadCatalog() {
     };
   });
   renderDatasetCards();
-  return catalog;
+  return payload.synchronization || { added: [], updated: [], removed: [], reparsed: [] };
+}
+
+async function synchronizeCatalog(showMessage = true) {
+  const button = document.getElementById("refreshDatasets");
+  if (button) { button.disabled = true; button.textContent = "正在同步..."; }
+  try {
+    const synchronization = await loadCatalog();
+    const changedCount = synchronization.added.length + synchronization.updated.length + synchronization.removed.length;
+    if (changedCount) state.remoteDataCache.clear();
+    populateSelectors();
+    const selectable = catalog.filter((item) => item.snapshots.length > 0);
+    if (selectable.length) {
+      await refreshContext();
+    } else {
+      state.remoteDataCache.clear();
+      renderKpis(EMPTY_DATASET); renderLayers(); renderStyleRules(); renderLegend(); redrawMaps();
+      switchView("datasets");
+    }
+    if (showMessage) showToast(`版本同步完成：新增 ${synchronization.added.length}，更新 ${synchronization.updated.length}，移除 ${synchronization.removed.length}`);
+    return synchronization;
+  } catch (error) {
+    showToast(`版本同步失败：${error.message}`);
+    return null;
+  } finally {
+    if (button) { button.disabled = false; button.textContent = "↻ 刷新版本"; }
+  }
 }
 
 function formatBytes(bytes) {
@@ -471,6 +522,38 @@ function formatBytes(bytes) {
   const units = ["B", "KB", "MB", "GB"];
   const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
   return `${formatNumber(bytes / (1024 ** index), index ? 1 : 0)} ${units[index]}`;
+}
+
+function haversineDistance(start, end) {
+  const radians = (degrees) => degrees * Math.PI / 180;
+  const latitudeDelta = radians(end[1] - start[1]);
+  const longitudeDelta = radians(end[0] - start[0]);
+  const startLatitude = radians(start[1]);
+  const endLatitude = radians(end[1]);
+  const haversine = Math.sin(latitudeDelta / 2) ** 2 + Math.cos(startLatitude) * Math.cos(endLatitude) * Math.sin(longitudeDelta / 2) ** 2;
+  return 6371008.8 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(Math.max(0, 1 - haversine)));
+}
+
+function measurementPointLabel(point, index) {
+  if (point?.object) return point.object.name || point.object.id;
+  return `自由点 ${index + 1}`;
+}
+
+function updateMeasurementHud() {
+  const hud = document.getElementById("measurementHud");
+  if (!hud) return;
+  const points = state.measurement.points;
+  hud.classList.toggle("hidden", !state.measurement.active && !points.length);
+  document.getElementById("measurementModeText").textContent = state.measurement.active ? (points.length === 0 ? "点击地图选择起点" : points.length === 1 ? "点击地图选择终点" : "测量完成，可点击地图重新测量") : "测距已暂停";
+  const result = document.getElementById("measurementResult");
+  if (points.length === 2) {
+    const distance = haversineDistance(points[0].coord, points[1].coord);
+    result.innerHTML = `<b>${formatDistance(distance)}</b><span>${escapeHtml(measurementPointLabel(points[0], 0))} → ${escapeHtml(measurementPointLabel(points[1], 1))}</span>`;
+  } else if (points.length === 1) {
+    result.innerHTML = `<b>起点已选择</b><span>${escapeHtml(measurementPointLabel(points[0], 0))}</span>`;
+  } else {
+    result.innerHTML = "";
+  }
 }
 
 class MapView {
@@ -487,6 +570,8 @@ class MapView {
     this.centerStart = null;
     this.hovered = null;
     this.selected = null;
+    this.measurementClickStart = null;
+    this.lastRoomLabelCount = 0;
     this.glowObject = null;
     this.glowUntil = 0;
     this.glowFrame = null;
@@ -521,6 +606,11 @@ class MapView {
       this.syncPeer();
     }, { passive: false });
     this.canvas.addEventListener("pointerdown", (event) => {
+      if (state.measurement.active) {
+        this.measurementClickStart = [event.clientX, event.clientY];
+        this.canvas.setPointerCapture(event.pointerId);
+        return;
+      }
       this.dragging = true;
       this.dragStart = [event.clientX, event.clientY];
       this.centerStart = [...this.center];
@@ -532,6 +622,14 @@ class MapView {
       const world = this.screenToWorld(local);
       const coords = document.getElementById("cursorCoords");
       if (coords) coords.textContent = `${world[0].toFixed(4)}°E, ${world[1].toFixed(4)}°N`;
+      if (state.measurement.active) {
+        state.measurement.hover = this.measurementPoint(local);
+        this.hovered = state.measurement.hover.object || null;
+        this.canvas.style.cursor = this.hovered ? "pointer" : "crosshair";
+        this.showTooltip(event, this.hovered);
+        this.draw();
+        return;
+      }
       if (this.dragging) {
         const scale = this.getScale();
         this.center = [this.centerStart[0] - (event.clientX - this.dragStart[0]) / scale, this.centerStart[1] + (event.clientY - this.dragStart[1]) / scale];
@@ -545,6 +643,15 @@ class MapView {
       this.draw();
     });
     this.canvas.addEventListener("pointerup", (event) => {
+      if (state.measurement.active) {
+        const moved = this.measurementClickStart ? Math.hypot(event.clientX - this.measurementClickStart[0], event.clientY - this.measurementClickStart[1]) : 99;
+        this.measurementClickStart = null;
+        if (moved < 4) {
+          const rect = this.canvas.getBoundingClientRect();
+          this.addMeasurementPoint(this.measurementPoint([event.clientX - rect.left, event.clientY - rect.top]));
+        }
+        return;
+      }
       const moved = this.dragStart ? Math.hypot(event.clientX - this.dragStart[0], event.clientY - this.dragStart[1]) : 99;
       this.dragging = false;
       if (moved < 4) {
@@ -554,7 +661,30 @@ class MapView {
       }
       this.draw();
     });
-    this.canvas.addEventListener("pointerleave", () => { this.dragging = false; this.hovered = null; this.showTooltip(null, null); this.draw(); });
+    this.canvas.addEventListener("pointerleave", () => { this.dragging = false; this.measurementClickStart = null; state.measurement.hover = null; this.hovered = null; this.showTooltip(null, null); this.draw(); });
+  }
+
+  measurementPoint(local) {
+    const data = this.dataProvider();
+    const candidates = [];
+    if (state.layers.business) candidates.push(...data.businesses);
+    if (state.layers.existingRooms) candidates.push(...data.existingRooms);
+    if (state.layers.newRooms) candidates.push(...data.newRooms);
+    let nearest = null;
+    let nearestDistance = 13;
+    candidates.forEach((object) => {
+      const [x, y] = this.worldToScreen(object.coord);
+      const distance = Math.hypot(local[0] - x, local[1] - y);
+      if (distance < nearestDistance) { nearest = object; nearestDistance = distance; }
+    });
+    return nearest ? { coord: [...nearest.coord], object: nearest, snapped: true } : { coord: this.screenToWorld(local), object: null, snapped: false };
+  }
+
+  addMeasurementPoint(point) {
+    state.measurement.points = state.measurement.points.length >= 2 ? [point] : [...state.measurement.points, point];
+    state.measurement.hover = null;
+    updateMeasurementHud();
+    redrawMaps();
   }
 
   showTooltip(event, object) {
@@ -563,7 +693,7 @@ class MapView {
     const rect = this.canvas.getBoundingClientRect();
     this.tooltip.style.left = `${Math.min(this.width - 180, event.clientX - rect.left + 12)}px`;
     this.tooltip.style.top = `${Math.max(10, event.clientY - rect.top - 12)}px`;
-    this.tooltip.innerHTML = `<b>${object.name}</b><span>${object.type === "business" ? `${object.businessType} · ${object.users} 用户` : object.type === "room" ? `${object.roomKind === "new" ? "新增" : "已有"}机房 · 下挂 ${object.relatedCount || 0}` : `${object.cluster} · ${formatNumber(object.density)} 人/km²`}</span>`;
+    this.tooltip.innerHTML = `<b>${object.name}</b><span>${object.type === "business" ? `${object.businessType} · ${object.users} 用户` : object.type === "room" ? `${object.roomKind === "new" ? "新建" : "现网"}机房 · 下挂 ${object.relatedCount || 0}` : `${solutionGroupLabel(object.solutionGroup)} · ${formatNumber(object.density)} 人/km²`}</span>`;
     this.tooltip.classList.remove("hidden");
   }
 
@@ -657,10 +787,10 @@ class MapView {
         const active = this.isHighlighted(district);
         const customPolygonStyle = derivedStyle(district, "polygons");
         if (!state.layers.polygons && !customPolygonStyle) return;
-        const color = customPolygonStyle?.color || CLUSTER_COLORS[district.cluster] || DISTRICT_COLORS[district.index % DISTRICT_COLORS.length];
+        const color = customPolygonStyle?.color || solutionGroupColor(district.solutionGroup);
         const polygonOpacity = customPolygonStyle?.opacity ?? state.opacity.polygons;
-        ctx.fillStyle = hexToRgba(color, polygonOpacity * (active ? 0.42 : 0.08));
-        ctx.strokeStyle = hexToRgba(color, polygonOpacity * (active ? 0.82 : 0.2));
+        ctx.fillStyle = hexToRgba(color, polygonOpacity * (active ? 0.48 : 0.08));
+        ctx.strokeStyle = hexToRgba(color, polygonOpacity * (active ? 0.9 : 0.2));
         ctx.lineWidth = this.hovered === district || this.selected === district ? 2.2 : 0.8;
         this.drawFeature(district.feature);
         const center = district.feature.properties.center;
@@ -739,6 +869,7 @@ class MapView {
       ctx.globalAlpha = 1;
     }
 
+    const visibleRooms = [];
     const drawRoom = (room, isNew) => {
       const [x, y] = this.worldToScreen(room.coord);
       if (x < -10 || y < -10 || x > this.width + 10 || y > this.height + 10) return;
@@ -755,10 +886,98 @@ class MapView {
       ctx.strokeStyle = isNew ? "#ffe0c2" : "#eee7ff";
       ctx.lineWidth = selected ? 1.7 : 0.8;
       drawSymbolPath(ctx, x, y, customRoomStyle?.shape || roomStyle.shape, size); ctx.fill(); ctx.stroke(); ctx.globalAlpha = 1;
+      visibleRooms.push({ room, x, y, size, isNew, selected });
     };
     if (state.layers.existingRooms || hasVisibleDerivedLayer("existingRooms")) data.existingRooms.forEach((room) => drawRoom(room, false));
     if (state.layers.newRooms || hasVisibleDerivedLayer("newRooms")) data.newRooms.forEach((room) => drawRoom(room, true));
+    this.drawRoomLabels(visibleRooms);
     this.drawSearchGlow();
+    this.drawMeasurement();
+  }
+
+  drawRoomLabels(items) {
+    this.lastRoomLabelCount = 0;
+    if (!state.roomLabels.enabled || !items.length) return;
+    const ctx = this.ctx;
+    const densityFactor = Math.max(0.4, Math.min(1.6, state.roomLabels.density / 100));
+    const zoomFactor = Math.max(0.45, Math.min(1.8, Math.sqrt(this.zoom)));
+    const maxLabels = Math.max(6, Math.floor(this.width * this.height / 4600 * densityFactor * zoomFactor));
+    const fontSize = Math.max(8, Math.min(14, state.roomLabels.fontSize + Math.log2(Math.max(this.zoom, 0.5)) * 0.65 + (this.width < 700 ? -1 : 0)));
+    const occupied = [];
+    const ordered = [...items].sort((left, right) => Number(right.selected) - Number(left.selected) || Number(right.isNew) - Number(left.isNew) || (right.room.relatedCount || 0) - (left.room.relatedCount || 0));
+    ctx.save();
+    ctx.font = `${fontSize}px Microsoft YaHei UI`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const item of ordered) {
+      const force = item.selected || this.selected === item.room || this.hovered === item.room;
+      if (!force && this.lastRoomLabelCount >= maxLabels) continue;
+      const rawName = String(item.room.name || item.room.id || "未命名机房");
+      const maxCharacters = this.width < 700 ? 12 : this.zoom < 1 ? 14 : 22;
+      const text = rawName.length > maxCharacters ? `${rawName.slice(0, maxCharacters - 1)}…` : rawName;
+      const textWidth = Math.ceil(ctx.measureText(text).width);
+      const labelWidth = textWidth + 8;
+      const labelHeight = Math.ceil(fontSize + 6);
+      const centerY = item.y + item.size + 6 + labelHeight / 2;
+      const rectangle = { left: item.x - labelWidth / 2, right: item.x + labelWidth / 2, top: centerY - labelHeight / 2, bottom: centerY + labelHeight / 2 };
+      if (rectangle.right < 0 || rectangle.left > this.width || rectangle.bottom < 0 || rectangle.top > this.height) continue;
+      const collides = occupied.some((other) => rectangle.left < other.right + 3 && rectangle.right > other.left - 3 && rectangle.top < other.bottom + 2 && rectangle.bottom > other.top - 2);
+      if (collides && !force) continue;
+      ctx.fillStyle = "rgba(5,15,22,.78)";
+      ctx.fillRect(rectangle.left, rectangle.top, labelWidth, labelHeight);
+      ctx.strokeStyle = item.isNew ? "rgba(255,173,102,.52)" : "rgba(176,146,255,.46)";
+      ctx.lineWidth = 0.7;
+      ctx.strokeRect(rectangle.left, rectangle.top, labelWidth, labelHeight);
+      ctx.fillStyle = state.roomLabels.color;
+      ctx.fillText(text, item.x, centerY + 0.5);
+      occupied.push(rectangle);
+      this.lastRoomLabelCount += 1;
+    }
+    ctx.restore();
+  }
+
+  drawMeasurement() {
+    const points = state.measurement.points;
+    const preview = state.measurement.active && points.length === 1 ? state.measurement.hover : null;
+    if (!points.length && !preview) return;
+    const renderedPoints = preview ? [points[0], preview] : points;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(255,218,112,.96)";
+    ctx.fillStyle = "#ffda70";
+    ctx.lineWidth = 2;
+    ctx.shadowColor = "rgba(255,218,112,.65)";
+    ctx.shadowBlur = 8;
+    if (renderedPoints.length === 2) {
+      const [x1, y1] = this.worldToScreen(renderedPoints[0].coord);
+      const [x2, y2] = this.worldToScreen(renderedPoints[1].coord);
+      ctx.setLineDash(preview ? [7, 5] : []);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      ctx.setLineDash([]);
+      const distanceText = formatDistance(haversineDistance(renderedPoints[0].coord, renderedPoints[1].coord));
+      ctx.font = "600 11px Microsoft YaHei UI";
+      const width = ctx.measureText(distanceText).width + 14;
+      const centerX = (x1 + x2) / 2;
+      const centerY = (y1 + y2) / 2;
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "rgba(7,18,26,.94)";
+      ctx.fillRect(centerX - width / 2, centerY - 11, width, 22);
+      ctx.strokeStyle = "rgba(255,218,112,.75)";
+      ctx.strokeRect(centerX - width / 2, centerY - 11, width, 22);
+      ctx.fillStyle = "#ffda70";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(distanceText, centerX, centerY + 0.5);
+    }
+    renderedPoints.forEach((point, index) => {
+      const [x, y] = this.worldToScreen(point.coord);
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = point.snapped ? "#34d6d0" : "#ffda70";
+      ctx.strokeStyle = "#f7ffff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y, index ? 5 : 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    });
+    ctx.restore();
   }
 
   drawSearchGlow() {
@@ -880,7 +1099,13 @@ function populateSelectors() {
   const versionSelect = document.getElementById("versionSelect");
   const selectable = catalog.filter((item) => item.snapshots.length > 0);
   versionSelect.innerHTML = selectable.map((item) => `<option value="${item.id}">${item.name}</option>`).join("");
-  if (!selectable.length) return;
+  if (!selectable.length) {
+    state.current = { version: "", snapshot: "", solution: "" };
+    document.getElementById("snapshotSelect").innerHTML = "";
+    document.getElementById("solutionSelect").innerHTML = "";
+    populateCompareSelectors();
+    return;
+  }
   if (!selectable.some((item) => item.id === state.current.version)) state.current.version = selectable[0].id;
   versionSelect.value = state.current.version;
   updateSnapshotAndSolutionOptions();
@@ -902,6 +1127,14 @@ function updateSnapshotAndSolutionOptions() {
 
 function populateCompareSelectors() {
   const selectable = catalog.filter((item) => item.snapshots.length > 0);
+  if (!selectable.length) {
+    ["Left", "Right"].forEach((side) => {
+      document.getElementById(`compare${side}Version`).innerHTML = "";
+      document.getElementById(`compare${side}Snapshot`).innerHTML = "";
+      document.getElementById(`compare${side}Solution`).innerHTML = "";
+    });
+    return;
+  }
   ["Left", "Right"].forEach((side) => {
     const versionElement = document.getElementById(`compare${side}Version`);
     const snapshotElement = document.getElementById(`compare${side}Snapshot`);
@@ -941,6 +1174,34 @@ function layerConfiguration(dataset) {
   return base.concat(state.derivedLayers.map((layer) => ({ ...layer, count: derivedCount(layer, dataset), symbol: symbolMap[layer.source], derived: true })));
 }
 
+function syncRoomLabelControls() {
+  const toggle = document.getElementById("toggleRoomLabels");
+  if (!toggle) return;
+  toggle.classList.toggle("on", state.roomLabels.enabled);
+  document.getElementById("roomLabelFontSize").value = state.roomLabels.fontSize;
+  document.getElementById("roomLabelFontSizeValue").textContent = `${state.roomLabels.fontSize}px`;
+  document.getElementById("roomLabelDensity").value = state.roomLabels.density;
+  document.getElementById("roomLabelDensityValue").textContent = `${state.roomLabels.density}%`;
+  document.getElementById("roomLabelColor").value = state.roomLabels.color;
+}
+
+function toggleMeasurement() {
+  state.measurement.active = !state.measurement.active;
+  if (state.measurement.active && state.measurement.points.length >= 2) state.measurement.points = [];
+  state.measurement.hover = null;
+  document.getElementById("measureDistance").classList.toggle("active", state.measurement.active);
+  [mainMap, leftCompareMap, rightCompareMap].forEach((map) => { if (map) map.canvas.style.cursor = state.measurement.active ? "crosshair" : "grab"; });
+  updateMeasurementHud();
+  redrawMaps();
+}
+
+function clearMeasurement() {
+  state.measurement.points = [];
+  state.measurement.hover = null;
+  updateMeasurementHud();
+  redrawMaps();
+}
+
 function renderLayers() {
   const dataset = currentDataset();
   document.getElementById("layerList").innerHTML = layerConfiguration(dataset).map((layer) => `
@@ -978,7 +1239,7 @@ function renderLegend() {
   if (state.layers.existingRooms) rows.push([state.baseStyles.existingRooms.color, state.layerNames.existingRooms, data.existingRooms.length]);
   if (state.layers.newRooms) rows.push([state.baseStyles.newRooms.color, state.layerNames.newRooms, data.newRooms.length]);
   if (state.layers.links) rows.push([state.baseStyles.links.color, `${state.layerNames.links} · ${{solid:"实线",dashed:"虚线",dotted:"点线",dashdot:"点划线"}[state.baseStyles.links.pattern]}`, data.links.length]);
-  if (state.layers.polygons) [...new Set(data.districts.map((item) => item.cluster))].forEach((cluster) => rows.push([CLUSTER_COLORS[cluster], cluster, data.districts.filter((item) => item.cluster === cluster).length]));
+  if (state.layers.polygons) [...new Set(data.districts.map((item) => String(item.solutionGroup ?? "")))].sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true })).forEach((group) => rows.push([solutionGroupColor(group), solutionGroupLabel(group), data.districts.filter((item) => String(item.solutionGroup ?? "") === group).length]));
   state.derivedLayers.filter((layer) => layer.enabled).forEach((layer) => rows.push([layer.style.color, `${layer.name} · ${conditionSummary(layer)}`, derivedCount(layer, data)]));
   document.getElementById("legendContent").innerHTML = rows.map(([color, name, count]) => `<div class="legend-row"><i style="background:${color}"></i><span>${name}</span><small>${count}</small></div>`).join("");
   const longLayer = defaultLongLinkLayer();
@@ -1009,7 +1270,7 @@ function renderBaseStyleEditor() {
     editor.innerHTML = `<div class="base-style-row line-style-row"><b>收敛链路</b><input type="color" value="${style.color}" data-base-color="links"><select data-line-pattern>${options}</select><div><input type="range" min="0.5" max="5" step="0.5" value="${style.width}" data-line-width><output>${style.width}px</output></div></div>`;
   } else {
     const style = state.baseStyles.polygons;
-    editor.innerHTML = `<div class="base-style-row line-style-row"><b>Polygon</b><span style="color:var(--cyan);font-size:8px">按 Cluster</span><select disabled><option>分类填色</option></select><div><input type="range" min="0" max="100" value="${Math.round((1 - style.fillOpacity) * 100)}" data-polygon-opacity><output>${Math.round((1 - style.fillOpacity) * 100)}%</output></div></div>`;
+    editor.innerHTML = `<div class="base-style-row line-style-row"><b>Polygon</b><span style="color:var(--cyan);font-size:8px">按综区分组</span><select disabled><option>分类填色</option></select><div><input type="range" min="0" max="100" value="${Math.round((1 - style.fillOpacity) * 100)}" data-polygon-opacity><output>${Math.round((1 - style.fillOpacity) * 100)}%</output></div></div>`;
   }
   editor.querySelectorAll("[data-base-color]").forEach((input) => input.addEventListener("input", () => { const key = input.dataset.baseColor; state.baseStyles[key].color = input.value; if (key === "business") state.baseStyles[key].colorOverride = true; saveLayerConfiguration(); redrawMaps(); renderLegend(); }));
   editor.querySelectorAll("[data-base-shape]").forEach((select) => select.addEventListener("change", () => { state.baseStyles[select.dataset.baseShape].shape = select.value; saveLayerConfiguration(); redrawMaps(); }));
@@ -1113,7 +1374,7 @@ function renderDatasetCards() {
   document.querySelectorAll(".delete-version").forEach((button) => button.addEventListener("click", async () => {
     const item = catalog.find((entry) => entry.id === button.dataset.version);
     if (!window.confirm(`确认删除数据版本“${item.name}”？文件将移入应用回收区。`)) return;
-    try { await apiRequest(`/api/versions/${item.id}`, { method: "DELETE" }); state.remoteDataCache.clear(); await loadCatalog(); showToast("数据版本已移入回收区"); } catch (error) { showToast(error.message); }
+    try { await apiRequest(`/api/versions/${item.id}`, { method: "DELETE" }); state.remoteDataCache.clear(); await synchronizeCatalog(false); showToast("数据版本已移入回收区，版本清单已同步"); } catch (error) { showToast(error.message); }
   }));
 }
 
@@ -1123,6 +1384,9 @@ async function refreshContext() {
   renderState.innerHTML = "<i></i>正在加载方案数据";
   try {
     const dataset = await ensureDataset(state.current);
+    state.measurement.points = [];
+    state.measurement.hover = null;
+    updateMeasurementHud();
     renderKpis(dataset); renderLayers(); renderStyleRules();
     const catalogItem = catalog.find((item) => item.id === state.current.version);
     document.getElementById("singleMapLabel").textContent = `${catalogItem.name} · ${state.current.snapshot} · ${state.current.solution}`;
@@ -1172,7 +1436,7 @@ function renderDetail(object) {
       `<section class="detail-section"><h3>承载率</h3>${Object.entries(object.loads).map(([key, value]) => `<div class="load-row"><div class="load-row-head"><span>${key} 当前承载率</span><b>${formatNumber(value * 100, 1)}%</b></div><div class="load-bar"><i style="width:${Math.min(100, value * 100)}%"></i></div></div>`).join("")}</section>` +
       detailSection("容量属性", [["基础容量", object.baseCapacity], ["家庭容量", formatNumber(object.homeCapacity)], ["企业容量", object.enterCapacity], ["建设成本", object.cost ? `¥${formatNumber(object.cost)}` : "已有资源"]]);
   } else if (object.type === "polygon") {
-    body = detailSection("区域属性", [["行政区", object.name], ["行政代码", object.id], ["规划 Cluster", object.cluster], ["区域类别", object.category], ["面积", `${formatNumber(object.area, 2)} km²`], ["常住人口", `${formatNumber(object.population, 2)} 万`], ["人口密度", `${formatNumber(object.density)} 人/km²`], ["数据口径", "2024 年"]]);
+    body = detailSection("区域属性", [["行政区", object.name], ["行政代码", object.id], ["综区分组编号", object.solutionGroup || "未分组"], ["Cluster 名称", object.clusterName || object.cluster || "—"], ["区域类别", object.category], ["面积", `${formatNumber(object.area, 2)} km²`], ["常住人口", `${formatNumber(object.population, 2)} 万`], ["人口密度", `${formatNumber(object.density)} 人/km²`], ["数据口径", "2024 年"]]);
   } else if (object.type === "link") {
     body = detailSection("分配关系", [["源业务点", object.source.id], ["目标机房", object.sink.id], ["收敛距离", formatDistance(object.distance)], ["业务类型", object.businessType], ["行政区", object.district], ["规划 Cluster", object.cluster]]);
   }
@@ -1253,6 +1517,7 @@ function showToast(message) {
 
 function bindUI() {
   document.querySelectorAll(".mode-btn").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
+  document.getElementById("refreshDatasets").addEventListener("click", () => synchronizeCatalog(true));
   document.getElementById("versionSelect").addEventListener("change", (event) => { state.current.version = event.target.value; updateSnapshotAndSolutionOptions(); refreshContext(); });
   document.getElementById("snapshotSelect").addEventListener("change", (event) => { state.current.snapshot = event.target.value; const item = catalog.find((entry) => entry.id === state.current.version); const solutions = solutionsFor(item, state.current.snapshot); document.getElementById("solutionSelect").innerHTML = solutions.map((name, index) => `<option value="${name}">方案 ${index + 1}</option>`).join(""); state.current.solution = solutions[0]; refreshContext(); });
   document.getElementById("solutionSelect").addEventListener("change", (event) => { state.current.solution = event.target.value; refreshContext(); });
@@ -1289,6 +1554,13 @@ function bindUI() {
   document.getElementById("zoomOut").addEventListener("click", () => (state.compare ? [leftCompareMap, rightCompareMap] : [mainMap]).forEach((map) => map.zoomBy(0.8)));
   ["fitBounds", "resetView"].forEach((id) => document.getElementById(id).addEventListener("click", () => (state.compare ? [leftCompareMap, rightCompareMap] : [mainMap]).forEach((map) => map.fit())));
   document.getElementById("toggleLines").addEventListener("click", (event) => { state.layers.links = !state.layers.links; event.currentTarget.classList.toggle("active", state.layers.links); renderLayers(); redrawMaps(); });
+  document.getElementById("toggleRoomLabels").addEventListener("click", () => { state.roomLabels.enabled = !state.roomLabels.enabled; syncRoomLabelControls(); saveLayerConfiguration(); redrawMaps(); });
+  document.getElementById("roomLabelFontSize").addEventListener("input", (event) => { state.roomLabels.fontSize = Number(event.target.value); syncRoomLabelControls(); saveLayerConfiguration(); redrawMaps(); });
+  document.getElementById("roomLabelDensity").addEventListener("input", (event) => { state.roomLabels.density = Number(event.target.value); syncRoomLabelControls(); saveLayerConfiguration(); redrawMaps(); });
+  document.getElementById("roomLabelColor").addEventListener("input", (event) => { state.roomLabels.color = event.target.value; saveLayerConfiguration(); redrawMaps(); });
+  document.getElementById("measureDistance").addEventListener("click", toggleMeasurement);
+  document.getElementById("clearMeasurement").addEventListener("click", clearMeasurement);
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape" && state.measurement.active) toggleMeasurement(); });
   document.getElementById("closeDrawer").addEventListener("click", () => { document.getElementById("detailDrawer").classList.add("closed"); state.selected = null; [mainMap,leftCompareMap,rightCompareMap].forEach((map) => { if (map) map.selected = null; }); redrawMaps(); });
   document.getElementById("focusObject").addEventListener("click", () => { const coord = objectCoord(state.selected); if (coord) mainMap.focus(coord, state.selected.type === "polygon" ? 2.8 : 7); });
   document.getElementById("collapseLegend").addEventListener("click", (event) => { const content = document.getElementById("legendContent"); content.classList.toggle("hidden"); event.target.textContent = content.classList.contains("hidden") ? "展开" : "收起"; });

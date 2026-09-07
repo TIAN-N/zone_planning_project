@@ -21,6 +21,24 @@ async function run() {
     await page.goto(`${BASE_URL}/`, { waitUntil: "networkidle" });
     await page.waitForSelector("#kpiStrip .kpi-card");
 
+    const polygonGrouping = await page.evaluate(() => {
+      const polygons = currentDataset().districts;
+      const groups = [...new Set(polygons.map((polygon) => polygon.solutionGroup))];
+      const groupColors = Object.fromEntries(groups.map((group) => [group, solutionGroupColor(group)]));
+      const luminance = (color) => {
+        const channels = color.slice(1).match(/.{2}/g).map((value) => parseInt(value, 16) / 255);
+        return channels.reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+      };
+      return {
+        groupCount: groups.length,
+        groupColors,
+        sameGroupSameColor: polygons.every((polygon) => solutionGroupColor(polygon.solutionGroup) === groupColors[polygon.solutionGroup]),
+        repeatedGroups: groups.filter((group) => polygons.filter((polygon) => polygon.solutionGroup === group).length > 1).length,
+        allColorsLight: Object.values(groupColors).every((color) => luminance(color) > 0.68),
+        legendGroups: [...document.querySelectorAll("#legendContent .legend-row span")].filter((item) => item.textContent.startsWith("综区分组")).map((item) => item.textContent)
+      };
+    });
+
     const firstName = page.locator("[data-layer-name='business']");
     await firstName.fill("客户业务点");
     await firstName.press("Tab");
@@ -117,8 +135,8 @@ async function run() {
     const bodyText = await page.locator("body").textContent();
     const terminologyOk = !bodyText.includes("已有机房") && !bodyText.includes("新增机房") && bodyText.includes("现网机房") && bodyText.includes("新建机房");
     const editedConfigLayer = downloadedConfig.derivedLayers.find((layer) => layer.name === "E2E 已编辑派生图层");
-    const result = { renamed, longLinkConfiguration, v4Deletion, initialConditions, afterDelete, afterAdd, derivedInStyle, editPreloaded, editSaved, sliderLayout, zoomRange, derivedInLayers, derivedCountText, derivedTransparency, baseTransparency, configSchema: downloadedConfig.schemaVersion, configTransparency: editedConfigLayer?.transparency, configDerivedLayers: downloadedConfig.derivedLayers.length, importRestored, v2Migration, glowActive, linkSearch, scroll, terminologyOk, browserErrors, externalRequests };
-    const passed = renamed && longLinkConfiguration.threshold === "8000" && longLinkConfiguration.color === "#e11d48" && longLinkConfiguration.pattern === "dashed" && longLinkConfiguration.quickFilter.includes("8000") && longLinkConfiguration.legend.includes("8000") && !v4Deletion.recreated && v4Deletion.quickFilterDisabled && v4Deletion.quickFilterText === "未配置" && initialConditions === 2 && afterDelete === 1 && afterAdd === 2 && derivedInStyle && editPreloaded && editSaved && sliderLayout.inside && zoomRange.minimum === 0.15 && zoomRange.maximum === 80 && derivedInLayers && Math.abs(derivedTransparency.internalOpacity - 0.2) < 0.001 && Math.abs(baseTransparency.internalOpacity - 0.3) < 0.001 && downloadedConfig.schemaVersion === 4 && Math.abs(editedConfigLayer.transparency - 0.8) < 0.001 && downloadedConfig.derivedLayers.length === 2 && importRestored && Math.abs(v2Migration.businessOpacity - 0.42) < 0.001 && Math.abs(v2Migration.derivedOpacity - 0.66) < 0.001 && v2Migration.hasDefaultLongLinkRule && v2Migration.savedSchema === 4 && glowActive && linkSearch && scroll.top > 0 && terminologyOk && browserErrors.length === 0 && externalRequests.length === 0;
+    const result = { polygonGrouping, renamed, longLinkConfiguration, v4Deletion, initialConditions, afterDelete, afterAdd, derivedInStyle, editPreloaded, editSaved, sliderLayout, zoomRange, derivedInLayers, derivedCountText, derivedTransparency, baseTransparency, configSchema: downloadedConfig.schemaVersion, configTransparency: editedConfigLayer?.transparency, configDerivedLayers: downloadedConfig.derivedLayers.length, importRestored, v2Migration, glowActive, linkSearch, scroll, terminologyOk, browserErrors, externalRequests };
+    const passed = polygonGrouping.groupCount === 4 && Object.keys(polygonGrouping.groupColors).length === 4 && polygonGrouping.sameGroupSameColor && polygonGrouping.repeatedGroups === 4 && polygonGrouping.allColorsLight && polygonGrouping.legendGroups.length === 4 && renamed && longLinkConfiguration.threshold === "8000" && longLinkConfiguration.color === "#e11d48" && longLinkConfiguration.pattern === "dashed" && longLinkConfiguration.quickFilter.includes("8000") && longLinkConfiguration.legend.includes("8000") && !v4Deletion.recreated && v4Deletion.quickFilterDisabled && v4Deletion.quickFilterText === "未配置" && initialConditions === 2 && afterDelete === 1 && afterAdd === 2 && derivedInStyle && editPreloaded && editSaved && sliderLayout.inside && zoomRange.minimum === 0.15 && zoomRange.maximum === 80 && derivedInLayers && Math.abs(derivedTransparency.internalOpacity - 0.2) < 0.001 && Math.abs(baseTransparency.internalOpacity - 0.3) < 0.001 && downloadedConfig.schemaVersion === 4 && Math.abs(editedConfigLayer.transparency - 0.8) < 0.001 && downloadedConfig.derivedLayers.length === 2 && importRestored && Math.abs(v2Migration.businessOpacity - 0.42) < 0.001 && Math.abs(v2Migration.derivedOpacity - 0.66) < 0.001 && v2Migration.hasDefaultLongLinkRule && v2Migration.savedSchema === 4 && glowActive && linkSearch && scroll.top > 0 && terminologyOk && browserErrors.length === 0 && externalRequests.length === 0;
     console.log(JSON.stringify({ passed, result }, null, 2));
     if (!passed) process.exitCode = 1;
   } finally {

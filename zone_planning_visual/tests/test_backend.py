@@ -7,6 +7,7 @@
 import csv
 import gzip
 import json
+import shutil
 import tempfile
 import threading
 import unittest
@@ -146,6 +147,33 @@ class StorageAndParserTests(IsolatedStorageTestCase):
         with self.assertRaises(StorageError):
             safe_relative_path("../outside.csv")
 
+    def test_disk_synchronization_detects_added_changed_and_removed_versions(self) -> None:
+        """磁盘目录的新增、内容变化和删除应同步到版本索引。"""
+
+        version, _ = import_sample(self.storage, self.parser)
+        version_id = str(version["id"])
+        self.assertEqual({"added": [], "changed": [], "removed": []}, self.storage.synchronize_with_disk())
+
+        source_file = self.storage.version_files_path(version_id) / "input" / "polygon.csv"
+        source_file.write_bytes(source_file.read_bytes())
+        changes = self.storage.synchronize_with_disk()
+        self.assertEqual([version_id], changes["changed"])
+        self.parser.parse(version_id)
+        self.assertEqual([], self.storage.synchronize_with_disk()["changed"])
+
+        discovered_id = "manual-dataset"
+        discovered_files = self.storage.datasets_root / discovered_id / "files"
+        shutil.copytree(SAMPLE_ROOT, discovered_files)
+        changes = self.storage.synchronize_with_disk()
+        self.assertEqual([discovered_id], changes["added"])
+        self.assertEqual("discovered", self.storage.get_version(discovered_id)["status"])
+        self.assertEqual("ready", self.parser.parse(discovered_id)["status"])
+
+        shutil.rmtree(self.storage.version_path(version_id))
+        changes = self.storage.synchronize_with_disk()
+        self.assertEqual([version_id], changes["removed"])
+        self.assertNotIn(version_id, [item["id"] for item in self.storage.list_versions()])
+
     def test_parse_sample_and_all_solutions(self) -> None:
         """完整样例应解析出两个输出快照和六个方案。"""
 
@@ -161,6 +189,22 @@ class StorageAndParserTests(IsolatedStorageTestCase):
         self.assertEqual(1899, len(payload["businesses"]))
         self.assertEqual(payload["metrics"]["converged"], len(payload["links"]))
         self.assertEqual(43946288.0, payload["metrics"]["siteSelectCost"])
+        self.assertTrue(all(room["name"] for room in payload["existingRooms"]))
+        self.assertTrue(all(room["name"] for room in payload["newRooms"]))
+        self.assertTrue(any("汇聚机房" in room["name"] for room in payload["existingRooms"]))
+        self.assertTrue(any("新增综合机房" in room["name"] for room in payload["newRooms"]))
+        solution_groups = {polygon["solutionGroup"] for polygon in payload["districts"]}
+        self.assertEqual({"0", "1", "2", "3"}, solution_groups)
+        self.assertTrue(all(polygon["clusterName"] for polygon in payload["districts"]))
+        groups_by_name = {polygon["name"]: polygon["solutionGroup"] for polygon in payload["districts"]}
+        self.assertEqual(groups_by_name["荔湾区"], groups_by_name["越秀区"])
+        self.assertEqual(groups_by_name["越秀区"], groups_by_name["海珠区"])
+        self.assertEqual(groups_by_name["黄埔区"], groups_by_name["增城区"])
+        self.assertEqual(groups_by_name["花都区"], groups_by_name["从化区"])
+        self.storage.update_version(str(version["id"]), {"cacheSchemaVersion": 1})
+        rebuilt_cache = self.parser.cache_path(str(version["id"]), "output", "solution1")
+        self.assertTrue(rebuilt_cache.is_file())
+        self.assertEqual(2, self.storage.get_version(str(version["id"]))["cacheSchemaVersion"])
 
     def test_add_output_update_input_and_recoverable_delete(self) -> None:
         """输出追加、输入更新和可恢复删除应保持目录语义。"""
@@ -297,6 +341,16 @@ class ApiTests(IsolatedStorageTestCase):
         self.assertEqual(400, status)
         status, _ = self.request_json("/api/not-found")
         self.assertEqual(404, status)
+
+    def test_catalog_refresh_removes_version_deleted_from_disk(self) -> None:
+        """查询版本清单时应移除磁盘上已经删除的数据版本。"""
+
+        version_id = str(self.version["id"])
+        shutil.rmtree(self.storage.version_path(version_id))
+        status, catalog = self.request_json("/api/versions")
+        self.assertEqual(200, status)
+        self.assertEqual([], catalog["versions"])
+        self.assertEqual([version_id], catalog["synchronization"]["removed"])
 
 
 if __name__ == "__main__":

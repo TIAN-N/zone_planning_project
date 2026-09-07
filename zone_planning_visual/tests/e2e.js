@@ -80,7 +80,19 @@ async function run() {
       layers: await page.locator("#layerList .layer-item").count(),
       legendRows: await page.locator("#legendContent .legend-row").count(),
       canvasReady: await page.locator("#mapCanvas").evaluate((canvas) => canvas.width > 1000 && canvas.height > 400),
-      containsNaN: (await page.locator("#kpiStrip").textContent()).includes("NaN")
+      containsNaN: (await page.locator("#kpiStrip").textContent()).includes("NaN"),
+      polygonGrouping: await page.evaluate(() => {
+        const polygons = currentDataset().districts;
+        const groups = [...new Set(polygons.map((polygon) => polygon.solutionGroup))];
+        const colors = new Map(groups.map((group) => [group, solutionGroupColor(group)]));
+        return {
+          groupCount: groups.length,
+          uniqueColorCount: new Set(colors.values()).size,
+          repeatedGroupCount: groups.filter((group) => polygons.filter((polygon) => polygon.solutionGroup === group).length > 1).length,
+          sameGroupSameColor: polygons.every((polygon) => solutionGroupColor(polygon.solutionGroup) === colors.get(polygon.solutionGroup)),
+          lightPalette: [...colors.values()].every((color) => /^#[89a-f][0-9a-f]{5}$/i.test(color))
+        };
+      })
     };
     report.configMigration = await page.evaluate(() => {
       const legacy = saveLayerConfiguration();
@@ -219,6 +231,7 @@ async function run() {
   }
 
   const passed = report.initial.kpis === 8 && report.initial.layers === 6 && report.initial.canvasReady && !report.initial.containsNaN &&
+    report.initial.polygonGrouping.groupCount === 4 && report.initial.polygonGrouping.uniqueColorCount === 4 && report.initial.polygonGrouping.repeatedGroupCount === 4 && report.initial.polygonGrouping.sameGroupSameColor && report.initial.polygonGrouping.lightPalette &&
     report.configMigration.schemaVersion === 4 && report.configMigration.hasDefaultLongLinkRule &&
     report.search.detailVisible && report.styles.linePattern === "dashdot" && report.styles.lineColor === "#ff3366" &&
     report.styles.longLinkRule?.conditions?.[0]?.value === "8000" && report.styles.longLinkRule?.style?.color === "#e11d48" &&

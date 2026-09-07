@@ -13,6 +13,7 @@ import math
 import re
 from collections import defaultdict
 from pathlib import Path
+from threading import RLock
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from backend.config import MAX_CSV_FIELD_CHARS
@@ -22,6 +23,8 @@ from backend.storage import DatasetStorage, StorageError, atomic_write_json
 _SNAPSHOT_PATTERN = re.compile(r"^output\d*$")
 _SOLUTION_PATTERN = re.compile(r"^solution\d+$")
 _NUMBER_PATTERN = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+_CACHE_SCHEMA_VERSION = 2
+_PARSE_LOCK = RLock()
 
 
 class ParseError(ValueError):
@@ -240,18 +243,26 @@ class VersionParser:
             解析报告与版本摘要。
         """
 
+        with _PARSE_LOCK:
+            return self._parse_version(version_id)
+
+    def _parse_version(self, version_id: str) -> Dict[str, Any]:
+        """在排他锁内解析数据版本并刷新缓存。"""
+
         files_root = self.storage.version_files_path(version_id)
         cache_root = self.storage.version_cache_path(version_id)
         report = self._parse_files_root(files_root, cache_root)
-        size_bytes = sum(path.stat().st_size for path in files_root.rglob("*") if path.is_file()) if files_root.exists() else 0
+        source_state = self.storage.source_state(version_id)
         self.storage.update_version(version_id, {
             "status": report["status"],
             "errors": len(report["errors"]),
             "warnings": len(report["warnings"]),
             "snapshots": report["snapshots"],
             "stats": report["stats"],
-            "sizeBytes": size_bytes,
+            "sizeBytes": source_state["sourceSizeBytes"],
             "parseReport": report,
+            "cacheSchemaVersion": _CACHE_SCHEMA_VERSION,
+            **source_state,
         })
         return report
 
@@ -337,7 +348,7 @@ class VersionParser:
             "snapshots": len(snapshot_summaries),
             "solutions": total_solutions,
         }
-        report = {"status": status, "errors": errors, "warnings": warnings, "snapshots": snapshot_summaries, "stats": stats}
+        report = {"status": status, "errors": errors, "warnings": warnings, "snapshots": snapshot_summaries, "stats": stats, "cacheSchemaVersion": _CACHE_SCHEMA_VERSION}
         if cache_root is not None:
             atomic_write_json(cache_root / "report.json", report)
         return report
@@ -348,6 +359,9 @@ class VersionParser:
         if not _SNAPSHOT_PATTERN.fullmatch(snapshot) or not _SOLUTION_PATTERN.fullmatch(solution):
             raise StorageError("输出快照或方案名称不合法")
         path = self.storage.version_cache_path(version_id) / f"{snapshot}__{solution}.json.gz"
+        version = self.storage.get_version(version_id)
+        if version.get("cacheSchemaVersion") != _CACHE_SCHEMA_VERSION or not path.is_file():
+            self.parse(version_id)
         if not path.is_file():
             raise StorageError("方案地图缓存不存在，请重新解析")
         return path
@@ -379,6 +393,8 @@ class VersionParser:
                 "type": "polygon",
                 "name": name,
                 "cluster": cluster,
+                "clusterName": cluster,
+                "solutionGroup": "",
                 "area": parse_float(first_value(row, ("area",)), 0.0),
                 "population": parse_float(first_value(row, ("population",)), 0.0),
                 "density": parse_float(first_value(row, ("population_density", "density")), 0.0),
@@ -482,10 +498,31 @@ class VersionParser:
         local_room_by_id = {item["id"]: item for item in existing_rooms}
         solution_mapping_path = solution_path / "solution.csv"
         if solution_mapping_path.is_file():
-            mapping = {str(first_value(row, ("polygon_id",))): str(first_value(row, ("cluster_name",))) for row in read_csv_rows(solution_mapping_path)}
+            mapping: Dict[str, Dict[str, str]] = {}
+            invalid_mapping_rows: List[int] = []
+            for line_number, row in enumerate(read_csv_rows(solution_mapping_path), start=2):
+                polygon_id = str(first_value(row, ("polygon_id",))).strip()
+                solution_group = str(first_value(row, ("solution",))).strip()
+                cluster_name = str(first_value(row, ("cluster_name",))).strip()
+                if not polygon_id or not solution_group:
+                    invalid_mapping_rows.append(line_number)
+                    continue
+                mapping[polygon_id] = {"solutionGroup": solution_group, "clusterName": cluster_name}
             for polygon in polygons:
-                if mapping.get(polygon["id"]):
-                    polygon["cluster"] = mapping[polygon["id"]]
+                assignment = mapping.get(polygon["id"])
+                if assignment:
+                    polygon["solutionGroup"] = assignment["solutionGroup"]
+                    if assignment["clusterName"]:
+                        polygon["cluster"] = assignment["clusterName"]
+                        polygon["clusterName"] = assignment["clusterName"]
+                    polygon["properties"].update({"solution": assignment["solutionGroup"], "cluster_name": assignment["clusterName"]})
+            missing_polygon_ids = [polygon["id"] for polygon in polygons if not polygon["solutionGroup"]]
+            if invalid_mapping_rows:
+                warnings.append({"level": "warning", "code": "INVALID_SOLUTION_GROUP", "file": f"{snapshot}/{solution_path.name}/solution.csv", "line": invalid_mapping_rows[0], "message": f"{len(invalid_mapping_rows)} 行缺少 polygon_id 或 solution 分组编号，已跳过"})
+            if missing_polygon_ids:
+                warnings.append({"level": "warning", "code": "MISSING_POLYGON_SOLUTION_GROUP", "file": f"{snapshot}/{solution_path.name}/solution.csv", "message": f"{len(missing_polygon_ids)} 个 Polygon 未匹配综区分组，将使用中性色，示例：{', '.join(missing_polygon_ids[:5])}"})
+        else:
+            warnings.append({"level": "warning", "code": "MISSING_SOLUTION_MAPPING", "file": f"{snapshot}/{solution_path.name}/solution.csv", "message": "缺少 solution.csv，Polygon 无法按综区分组着色，将使用中性色"})
 
         new_rooms: List[Dict[str, Any]] = []
         new_room_path = solution_path / "new_co_location.json"

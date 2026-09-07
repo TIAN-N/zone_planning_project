@@ -119,15 +119,42 @@ def cluster_name(district: str, solution_index: int) -> str:
         if district in {"花都区", "从化区"}:
             return "北部生态带"
         return "南部湾区"
-    if district in {"荔湾区", "越秀区", "白云区"}:
+    if solution_index == 2 and district in {"荔湾区", "越秀区", "白云区"}:
         return "中心西片"
-    if district in {"海珠区", "天河区"}:
+    if solution_index == 2 and district in {"海珠区", "天河区"}:
         return "中心东片"
-    if district in {"黄埔区", "增城区"}:
+    if solution_index == 2 and district in {"黄埔区", "增城区"}:
         return "东部产业带"
-    if district in {"花都区", "从化区"}:
+    if solution_index == 2 and district in {"花都区", "从化区"}:
         return "北部发展带"
-    return "南部创新带"
+    if solution_index == 2:
+        return "南部创新带"
+    if district in {"荔湾区", "越秀区", "海珠区"}:
+        return "中心西片"
+    if district in {"天河区", "黄埔区", "增城区"}:
+        return "东部增长极"
+    if district in {"白云区", "花都区", "从化区"}:
+        return "北部发展带"
+    return "南部湾区"
+
+
+def solution_group(district: str, solution_index: int) -> int:
+    """返回当前规划方案中行政区所属的综区分组编号。
+
+    Args:
+        district: 广州行政区名称。
+        solution_index: 规划方案序号，从 1 开始。
+
+    Returns:
+        相邻行政区合并后的综区分组编号。
+    """
+
+    group_names = {
+        1: ["中心城区", "东部增长极", "北部生态带", "南部湾区"],
+        2: ["中心西片", "中心东片", "东部产业带", "北部发展带", "南部创新带"],
+        3: ["中心西片", "东部增长极", "北部发展带", "南部湾区"],
+    }
+    return group_names.get(solution_index, group_names[3]).index(cluster_name(district, solution_index))
 
 
 def write_csv(path: Path, fieldnames: Sequence[str], rows: Iterable[Dict[str, Any]]) -> None:
@@ -274,7 +301,7 @@ def build_sample(source_geojson: Path, target: Path, scale: float = 1.0) -> Dict
                     loads.setdefault(str(nearest["CUSTOMER_SITE_ID"]), []).append(distance)
             write_csv(solution_root / "result.csv", list(result_rows[0].keys()), result_rows)
             (solution_root / "new_co_location.json").write_text(json.dumps(new_rooms, ensure_ascii=False, indent=2), encoding="utf-8")
-            solution_rows = [{"polygon_id": row["id"], "cluster_name": cluster_name(row["region_name"], solution_index), "solution": solution_index - 1} for row in polygon_rows]
+            solution_rows = [{"polygon_id": row["id"], "cluster_name": cluster_name(row["region_name"], solution_index), "solution": solution_group(row["region_name"], solution_index)} for row in polygon_rows]
             write_csv(solution_root / "solution.csv", list(solution_rows[0].keys()), solution_rows)
             bearing_rows: List[Dict[str, Any]] = []
             for room in [item for group in all_rooms_by_district.values() for item in group]:
@@ -313,4 +340,3 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
 
 if __name__ == "__main__":
     main()
-

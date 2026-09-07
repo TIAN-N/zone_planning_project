@@ -4,6 +4,7 @@
 
 """数据版本、上传会话与本地文件存储。"""
 
+import hashlib
 import json
 import re
 import shutil
@@ -96,6 +97,91 @@ class DatasetStorage:
 
         with _LOCK:
             return list(self._read_index().get("versions", []))
+
+    def synchronize_with_disk(self) -> Dict[str, List[str]]:
+        """以 datasets 目录为事实来源同步版本索引。
+
+        Returns:
+            新发现、内容变化和已从磁盘删除的版本 ID 清单。
+        """
+
+        with _LOCK:
+            index = self._read_index()
+            versions = list(index.get("versions", []))
+            indexed_by_id = {str(item.get("id")): item for item in versions}
+            disk_directories = {
+                path.name: path
+                for path in self.datasets_root.iterdir()
+                if path.is_dir() and re.fullmatch(r"[a-z0-9-]+", path.name)
+            }
+            removed = sorted(set(indexed_by_id) - set(disk_directories))
+            added: List[str] = []
+            changed: List[str] = []
+            synchronized: List[Dict[str, Any]] = []
+
+            for version_id, version_root in sorted(disk_directories.items()):
+                source_state = self.source_state(version_id)
+                version = indexed_by_id.get(version_id)
+                if version is None:
+                    timestamp = datetime.fromtimestamp(version_root.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+                    version = {
+                        "id": version_id,
+                        "name": version_id,
+                        "note": "从 datasets 目录自动发现",
+                        "status": "discovered",
+                        "createdAt": timestamp,
+                        "updatedAt": timestamp,
+                        "sizeBytes": source_state["sourceSizeBytes"],
+                        "snapshots": [],
+                        "warnings": 0,
+                        "errors": 0,
+                        "stats": {},
+                    }
+                    added.append(version_id)
+                elif version.get("sourceFingerprint") != source_state["sourceFingerprint"]:
+                    changed.append(version_id)
+                synchronized.append(version)
+
+            if removed or added:
+                index["versions"] = synchronized
+                atomic_write_json(self.index_path, index)
+            return {"added": added, "changed": changed, "removed": removed}
+
+    def source_state(self, version_id: str) -> Dict[str, Any]:
+        """计算版本源文件的轻量内容指纹。
+
+        指纹只覆盖 input/outputX 源文件目录，不包含解析缓存和备份。
+
+        Args:
+            version_id: 数据版本 ID。
+
+        Returns:
+            源文件指纹、文件数量、总大小和最新修改时间。
+        """
+
+        files_root = self.version_files_path(version_id)
+        digest = hashlib.blake2b(digest_size=16)
+        file_count = 0
+        size_bytes = 0
+        latest_modified_ns = 0
+        if files_root.exists():
+            for path in sorted((item for item in files_root.rglob("*") if item.is_file()), key=lambda item: item.as_posix()):
+                if files_root == self.version_path(version_id) and any(part in {"cache", "backups"} for part in path.relative_to(files_root).parts):
+                    continue
+                stat = path.stat()
+                relative = path.relative_to(files_root).as_posix()
+                digest.update(relative.encode("utf-8"))
+                digest.update(str(stat.st_size).encode("ascii"))
+                digest.update(str(stat.st_mtime_ns).encode("ascii"))
+                file_count += 1
+                size_bytes += stat.st_size
+                latest_modified_ns = max(latest_modified_ns, stat.st_mtime_ns)
+        return {
+            "sourceFingerprint": digest.hexdigest(),
+            "sourceFileCount": file_count,
+            "sourceSizeBytes": size_bytes,
+            "sourceModifiedNs": latest_modified_ns,
+        }
 
     def get_version(self, version_id: str) -> Dict[str, Any]:
         """按 ID 获取数据版本。
@@ -258,13 +344,22 @@ class DatasetStorage:
             if mode == "full-replace":
                 normalized_source = self._strip_single_project_root(uploaded_root)
                 version_root = self.version_path(version_id)
-                for child_name in ("files", "cache", "backups"):
-                    old_path = version_root / child_name
-                    if old_path.is_dir():
-                        shutil.rmtree(old_path)
-                    elif old_path.exists():
-                        old_path.unlink()
-                shutil.move(str(normalized_source), str(version_files))
+                if version_files == version_root:
+                    for old_path in list(version_root.iterdir()):
+                        if old_path.is_dir():
+                            shutil.rmtree(old_path)
+                        else:
+                            old_path.unlink()
+                    for source in list(normalized_source.iterdir()):
+                        shutil.move(str(source), str(version_root / source.name))
+                else:
+                    for child_name in ("files", "cache", "backups"):
+                        old_path = version_root / child_name
+                        if old_path.is_dir():
+                            shutil.rmtree(old_path)
+                        elif old_path.exists():
+                            old_path.unlink()
+                    shutil.move(str(normalized_source), str(version_files))
             elif mode == "new-version":
                 normalized_source = self._strip_single_project_root(uploaded_root)
                 if version_files.exists() and any(version_files.iterdir()):
@@ -318,7 +413,11 @@ class DatasetStorage:
     def version_files_path(self, version_id: str) -> Path:
         """返回版本原始文件目录。"""
 
-        return self.version_path(version_id) / "files"
+        version_root = self.version_path(version_id)
+        canonical = version_root / "files"
+        if canonical.exists() or not (version_root / "input").is_dir():
+            return canonical
+        return version_root
 
     def version_cache_path(self, version_id: str) -> Path:
         """返回版本解析缓存目录。"""

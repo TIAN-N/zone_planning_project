@@ -35,6 +35,20 @@ class ZonePlanningApplication:
         self.storage = storage or DatasetStorage()
         self.parser = VersionParser(self.storage)
 
+    def synchronize_versions(self) -> Dict[str, Any]:
+        """同步磁盘数据集目录、版本索引和解析状态。
+
+        Returns:
+            本次新增、更新、删除和重新解析的数据版本清单。
+        """
+
+        changes = self.storage.synchronize_with_disk()
+        reparsed = []
+        for version_id in dict.fromkeys(changes["added"] + changes["changed"]):
+            self.parser.parse(version_id)
+            reparsed.append(version_id)
+        return {**changes, "updated": changes["changed"], "reparsed": reparsed}
+
     def handler_class(self) -> type["ZonePlanningRequestHandler"]:
         """返回绑定当前应用实例的请求处理器类型。"""
 
@@ -104,12 +118,13 @@ class ZonePlanningRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "ok", "service": "zone-planning-visual"})
             return
         if method == "GET" and path == "/api/versions":
+            synchronization = self.app.synchronize_versions()
             versions = []
             for item in self.app.storage.list_versions():
                 enriched = dict(item)
                 enriched["tree"] = self.app.storage.get_tree(str(item["id"]))
                 versions.append(enriched)
-            self._send_json({"versions": versions})
+            self._send_json({"versions": versions, "synchronization": synchronization})
             return
         if method == "POST" and path == "/api/versions":
             payload = self._read_json_body()
