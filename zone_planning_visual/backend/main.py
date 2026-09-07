@@ -24,7 +24,12 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
     """启动服务并持续处理请求。"""
 
     options = build_argument_parser().parse_args(arguments)
-    server, _ = create_server(options.host, options.port)
+    try:
+        server, _ = create_server(options.host, options.port)
+    except OSError as error:
+        raise SystemExit(
+            f"服务启动失败：{options.host}:{options.port} 已被占用，请关闭已运行的综区规划服务后重试。"
+        ) from error
     print(f"综区规划可视化服务：http://{options.host}:{options.port}/")
     print("按 Ctrl+C 停止服务。")
     try:
@@ -37,4 +42,3 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
 
 if __name__ == "__main__":
     main()
-

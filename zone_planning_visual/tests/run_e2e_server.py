@@ -4,6 +4,7 @@
 
 """在隔离临时目录中启动浏览器 E2E 服务。"""
 
+import os
 import tempfile
 from pathlib import Path
 from typing import Tuple
@@ -33,15 +34,16 @@ def seed_sample(storage: DatasetStorage) -> Tuple[str, VersionParser]:
 
 
 def main() -> None:
-    """启动监听 8878 端口的临时服务。"""
+    """启动监听可配置端口的临时服务。"""
 
+    port = int(os.environ.get("ZONE_PLANNING_E2E_PORT", "8878"))
     with tempfile.TemporaryDirectory(prefix="zone-planning-e2e-server-") as directory:
         runtime = Path(directory)
         storage = DatasetStorage(runtime / "datasets", runtime / "staging", runtime / "trash")
         seed_sample(storage)
         application = ZonePlanningApplication(storage)
-        server, _ = create_server("127.0.0.1", 8878, application)
-        print("E2E 隔离服务：http://127.0.0.1:8878/", flush=True)
+        server, _ = create_server("127.0.0.1", port, application)
+        print(f"E2E 隔离服务：http://127.0.0.1:{port}/", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

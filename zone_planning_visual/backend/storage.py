@@ -6,13 +6,18 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import threading
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+import msvcrt
 
 from backend.config import DATASETS_ROOT, STAGING_ROOT, TRASH_ROOT
 
@@ -20,6 +25,8 @@ from backend.config import DATASETS_ROOT, STAGING_ROOT, TRASH_ROOT
 _VERSION_ID_PATTERN = re.compile(r"[^a-z0-9-]+")
 _SNAPSHOT_PATTERN = re.compile(r"^output\d*$")
 _LOCK = threading.RLock()
+_INDEX_LOCK_TIMEOUT_SECONDS = 10.0
+_ATOMIC_REPLACE_ATTEMPTS = 8
 
 
 class StorageError(ValueError):
@@ -41,9 +48,66 @@ def atomic_write_json(path: Path, payload: Any) -> None:
     """
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_suffix(path.suffix + ".tmp")
-    temporary_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary_path.replace(path)
+    temporary_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary_path.open("w", encoding="utf-8", newline="") as stream:
+            stream.write(json.dumps(payload, ensure_ascii=False, indent=2))
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(_ATOMIC_REPLACE_ATTEMPTS):
+            try:
+                os.replace(temporary_path, path)
+                return
+            except PermissionError:
+                if attempt == _ATOMIC_REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.025 * (attempt + 1))
+    except PermissionError as error:
+        raise StorageError(f"无法更新本地索引文件：{path}。请确认没有旧服务占用该目录。") from error
+    finally:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+@contextmanager
+def exclusive_file_lock(path: Path, timeout: float = _INDEX_LOCK_TIMEOUT_SECONDS) -> Iterator[None]:
+    """使用 Windows 文件锁串行化跨进程索引事务。
+
+    Args:
+        path: 锁文件路径。
+        timeout: 获取锁的最长等待秒数。
+
+    Yields:
+        成功持锁后的事务执行区间。
+
+    Raises:
+        StorageError: 指定时间内无法获得文件锁。
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    with path.open("a+b") as stream:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b"\0")
+            stream.flush()
+        acquired = False
+        while not acquired:
+            try:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                acquired = True
+            except OSError as error:
+                if time.monotonic() >= deadline:
+                    raise StorageError("版本索引正被另一个本地服务占用，请关闭重复服务后重试。") from error
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def safe_relative_path(raw_path: str) -> PurePosixPath:
@@ -87,15 +151,17 @@ class DatasetStorage:
         self.staging_root = staging_root
         self.trash_root = trash_root
         self.index_path = datasets_root / "index.json"
+        self.index_lock_path = datasets_root / ".index.lock"
         for directory in (self.datasets_root, self.staging_root, self.trash_root):
             directory.mkdir(parents=True, exist_ok=True)
-        if not self.index_path.exists():
-            atomic_write_json(self.index_path, {"versions": []})
+        with _LOCK, exclusive_file_lock(self.index_lock_path):
+            if not self.index_path.exists():
+                atomic_write_json(self.index_path, {"versions": []})
 
     def list_versions(self) -> List[Dict[str, Any]]:
         """返回所有未删除数据版本的元数据。"""
 
-        with _LOCK:
+        with _LOCK, exclusive_file_lock(self.index_lock_path):
             return list(self._read_index().get("versions", []))
 
     def synchronize_with_disk(self) -> Dict[str, List[str]]:
@@ -105,7 +171,7 @@ class DatasetStorage:
             新发现、内容变化和已从磁盘删除的版本 ID 清单。
         """
 
-        with _LOCK:
+        with _LOCK, exclusive_file_lock(self.index_lock_path):
             index = self._read_index()
             versions = list(index.get("versions", []))
             indexed_by_id = {str(item.get("id")): item for item in versions}
@@ -212,7 +278,7 @@ class DatasetStorage:
         clean_name = name.strip()
         if not clean_name:
             raise StorageError("版本名称不能为空")
-        with _LOCK:
+        with _LOCK, exclusive_file_lock(self.index_lock_path):
             index = self._read_index()
             if any(item.get("name") == clean_name for item in index.get("versions", [])):
                 raise StorageError("版本名称已经存在")
@@ -239,7 +305,7 @@ class DatasetStorage:
     def update_version(self, version_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
         """更新版本索引中的指定字段。"""
 
-        with _LOCK:
+        with _LOCK, exclusive_file_lock(self.index_lock_path):
             index = self._read_index()
             for version in index.get("versions", []):
                 if version.get("id") == version_id:
@@ -252,7 +318,7 @@ class DatasetStorage:
     def delete_version(self, version_id: str) -> Dict[str, Any]:
         """将数据版本移动到回收目录并移除索引。"""
 
-        with _LOCK:
+        with _LOCK, exclusive_file_lock(self.index_lock_path):
             index = self._read_index()
             versions = index.get("versions", [])
             matched = next((item for item in versions if item.get("id") == version_id), None)

@@ -239,6 +239,17 @@ input[type="range"]::-webkit-slider-thumb { appearance:none; width:8px; height:8
 .load-row-head span { color:var(--muted); }
 .load-bar { height:5px; background:#1a2c38; border-radius:3px; overflow:hidden; }
 .load-bar i { display:block; height:100%; background:linear-gradient(90deg, var(--green), var(--cyan)); border-radius:3px; }
+.load-dimensions { display:grid; gap:8px; }
+.load-dimension { padding:10px; border:1px solid rgba(111,153,173,.16); border-radius:7px; background:rgba(16,30,42,.6); }
+.load-dimension-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+.load-dimension-head b { color:var(--cyan); font-size:11px; }
+.load-dimension-head span { color:var(--muted); font-size:8px; }
+.load-metric-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; margin-bottom:8px; }
+.load-metric-grid div { min-width:0; padding:6px; border-radius:4px; background:rgba(6,17,24,.52); }
+.load-metric-grid span,.load-metric-grid b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.load-metric-grid span { color:var(--muted); font-size:7px; }
+.load-metric-grid b { margin-top:3px; font-size:9px; }
+.load-empty { padding:12px; border:1px dashed rgba(111,153,173,.24); border-radius:6px; color:var(--muted); font-size:9px; text-align:center; }
 .drawer-actions { display:flex; gap:8px; padding:13px 17px; border-top:1px solid var(--line); }
 .drawer-actions .btn { flex:1; }
 

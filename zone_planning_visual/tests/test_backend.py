@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 #  Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 
@@ -8,11 +9,13 @@ import csv
 import gzip
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -20,7 +23,7 @@ from urllib.request import Request, urlopen
 from backend.config import MAX_CSV_FIELD_CHARS
 from backend.parser import ParseError, VersionParser, read_csv_rows
 from backend.server import ZonePlanningApplication, create_server
-from backend.storage import DatasetStorage, StorageError, safe_relative_path
+from backend.storage import DatasetStorage, StorageError, atomic_write_json, exclusive_file_lock, safe_relative_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -138,6 +141,65 @@ class CsvReaderTests(unittest.TestCase):
         self.assertIn("polygon.csv", report["errors"][0]["message"])
 
 
+class ConcurrentStorageSafetyTests(unittest.TestCase):
+    """验证本地索引的原子写入与跨进程互斥。"""
+
+    def setUp(self) -> None:
+        """创建隔离临时目录。"""
+
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+
+    def tearDown(self) -> None:
+        """清理隔离临时目录。"""
+
+        self.temporary.cleanup()
+
+    def test_atomic_write_ignores_stale_fixed_temporary_file(self) -> None:
+        """历史固定 tmp 文件不得阻断新的唯一临时文件写入。"""
+
+        target = self.root / "index.json"
+        stale = self.root / "index.json.tmp"
+        stale.write_text("stale", encoding="utf-8")
+        atomic_write_json(target, {"versions": [{"id": "dataset-1"}]})
+        self.assertEqual({"versions": [{"id": "dataset-1"}]}, json.loads(target.read_text(encoding="utf-8")))
+        self.assertEqual("stale", stale.read_text(encoding="utf-8"))
+        self.assertEqual([], list(self.root.glob(".index.json.*.tmp")))
+
+    def test_cross_process_file_lock_times_out_with_clear_error(self) -> None:
+        """另一进程持有索引锁时应超时并返回可理解的冲突信息。"""
+
+        lock_path = self.root / ".index.lock"
+        child_code = (
+            "import sys,time\n"
+            "from pathlib import Path\n"
+            "from backend.storage import exclusive_file_lock\n"
+            "with exclusive_file_lock(Path(sys.argv[1])):\n"
+            " print('locked', flush=True)\n"
+            " time.sleep(3)\n"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(lock_path)],
+            cwd=PROJECT_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertIsNotNone(process.stdout)
+            self.assertEqual("locked", process.stdout.readline().strip())
+            with self.assertRaisesRegex(StorageError, "另一个本地服务占用"):
+                with exclusive_file_lock(lock_path, timeout=0.1):
+                    pass
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+
+
 class StorageAndParserTests(IsolatedStorageTestCase):
     """验证版本生命周期与核心数据关系。"""
 
@@ -193,6 +255,13 @@ class StorageAndParserTests(IsolatedStorageTestCase):
         self.assertTrue(all(room["name"] for room in payload["newRooms"]))
         self.assertTrue(any("汇聚机房" in room["name"] for room in payload["existingRooms"]))
         self.assertTrue(any("新增综合机房" in room["name"] for room in payload["newRooms"]))
+        for room in (payload["existingRooms"][0], payload["newRooms"][0]):
+            self.assertEqual({"TOB", "TOH", "TOC"}, set(room["loadMetrics"]))
+            for metrics in room["loadMetrics"].values():
+                self.assertIsNotNone(metrics["capacity"])
+                self.assertIsNotNone(metrics["currentLoad"])
+                self.assertIsNotNone(metrics["currentRate"])
+                self.assertAlmostEqual(metrics["currentLoad"] / metrics["capacity"], metrics["currentRate"], places=4)
         solution_groups = {polygon["solutionGroup"] for polygon in payload["districts"]}
         self.assertEqual({"0", "1", "2", "3"}, solution_groups)
         self.assertTrue(all(polygon["clusterName"] for polygon in payload["districts"]))
@@ -204,7 +273,64 @@ class StorageAndParserTests(IsolatedStorageTestCase):
         self.storage.update_version(str(version["id"]), {"cacheSchemaVersion": 1})
         rebuilt_cache = self.parser.cache_path(str(version["id"]), "output", "solution1")
         self.assertTrue(rebuilt_cache.is_file())
-        self.assertEqual(2, self.storage.get_version(str(version["id"]))["cacheSchemaVersion"])
+        self.assertEqual(3, self.storage.get_version(str(version["id"]))["cacheSchemaVersion"])
+
+    def test_guangzhou_bearing_reports_match_documented_schema(self) -> None:
+        """广州六份机房承载表应严格符合输入输出文档字段约定。"""
+
+        expected_fields = [
+            "机房ID", "综区ID",
+            "TOB当前承载量", "TOB潜在承载量", "TOB容量", "TOB当前承载率", "TOB潜在承载率",
+            "TOH当前承载量", "TOH潜在承载量", "TOH容量", "TOH当前承载率", "TOH潜在承载率",
+            "TOC当前承载量", "TOC潜在承载量", "TOC容量", "TOC当前承载率", "TOC潜在承载率",
+            "机房当前承载率得分", "机房潜在承载率得分", "潜在收入",
+        ]
+        report_paths = sorted(SAMPLE_ROOT.glob("output*/solution*/equipment_room_bearing_rate.csv"))
+        existing_room_ids = {row["CUSTOMER_SITE_ID"] for row in read_csv_rows(SAMPLE_ROOT / "input" / "computer_lab_data.csv")}
+        self.assertEqual(6, len(report_paths))
+        for report_path in report_paths:
+            with self.subTest(report=str(report_path.relative_to(SAMPLE_ROOT))):
+                with report_path.open("r", encoding="utf-8-sig", newline="") as stream:
+                    reader = csv.DictReader(stream)
+                    self.assertEqual(expected_fields, reader.fieldnames)
+                    rows = list(reader)
+                self.assertGreater(len(rows), 0)
+                new_rooms = json.loads((report_path.parent / "new_co_location.json").read_text(encoding="utf-8"))
+                expected_room_ids = existing_room_ids | {str(room["customerSiteId"]) for room in new_rooms}
+                self.assertEqual(expected_room_ids, {row["机房ID"] for row in rows})
+                for row in rows:
+                    current_rates: List[float] = []
+                    potential_rates: List[float] = []
+                    for dimension in ("TOB", "TOH", "TOC"):
+                        capacity = float(row[f"{dimension}容量"])
+                        current_rate = float(row[f"{dimension}当前承载率"])
+                        potential_rate = float(row[f"{dimension}潜在承载率"])
+                        self.assertAlmostEqual(float(row[f"{dimension}当前承载量"]) / capacity, current_rate, delta=0.00006)
+                        self.assertAlmostEqual(float(row[f"{dimension}潜在承载量"]) / capacity, potential_rate, delta=0.00006)
+                        current_rates.append(current_rate)
+                        potential_rates.append(potential_rate)
+                    self.assertAlmostEqual(sum(current_rates) / 3, float(row["机房当前承载率得分"]), delta=0.0001)
+                    self.assertAlmostEqual(sum(potential_rates) / 3, float(row["机房潜在承载率得分"]), delta=0.0001)
+
+    def test_room_load_metrics_derive_rate_and_warn_unknown_room(self) -> None:
+        """承载率缺失时应安全补算，并告警无法关联的机房。"""
+
+        solution_root = Path(self.temporary.name) / "solution1"
+        solution_root.mkdir()
+        report_path = solution_root / "equipment_room_bearing_rate.csv"
+        report_path.write_text(
+            "机房ID,TOB容量,TOB当前承载量,TOH容量,TOH当前承载量,TOC容量,TOC当前承载量\n"
+            "room-1,100,40,200,50,0,0\n"
+            "unknown-room,100,20,200,40,50,10\n",
+            encoding="utf-8",
+        )
+        room = {"id": "room-1", "loads": {}, "loadMetrics": {}}
+        warnings: list[Dict[str, Any]] = []
+        self.parser._apply_room_loads(solution_root, [room], {"room-1": room}, warnings)
+        self.assertEqual(0.4, room["loadMetrics"]["TOB"]["currentRate"])
+        self.assertEqual(0.25, room["loadMetrics"]["TOH"]["currentRate"])
+        self.assertIsNone(room["loadMetrics"]["TOC"]["currentRate"])
+        self.assertEqual("UNKNOWN_BEARING_ROOM", warnings[0]["code"])
 
     def test_add_output_update_input_and_recoverable_delete(self) -> None:
         """输出追加、输入更新和可恢复删除应保持目录语义。"""
@@ -311,6 +437,13 @@ class ApiTests(IsolatedStorageTestCase):
                 return response.status, json.loads(response.read().decode("utf-8"))
         except HTTPError as error:
             return error.code, json.loads(error.read().decode("utf-8"))
+
+    def test_duplicate_listener_is_rejected(self) -> None:
+        """同一地址端口不得启动第二个正式服务实例。"""
+
+        with self.assertRaises(OSError):
+            duplicate, _ = create_server("127.0.0.1", self.server.server_address[1], ZonePlanningApplication(self.storage))
+            duplicate.server_close()
 
     def test_health_catalog_tree_report_and_map(self) -> None:
         """核心只读 API 应返回可供前端消费的数据。"""

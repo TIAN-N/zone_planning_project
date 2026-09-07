@@ -10,6 +10,7 @@ import gzip
 import json
 import mimetypes
 import re
+import socket
 import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +21,19 @@ from urllib.parse import parse_qs, unquote, urlparse
 from backend.config import DEFAULT_HOST, DEFAULT_PORT, FRONTEND_ROOT, MAX_FILE_SIZE, MAX_JSON_BODY
 from backend.parser import VersionParser
 from backend.storage import DatasetStorage, StorageError
+
+
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """禁止同一地址端口被多个本地服务进程重复绑定。"""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        """在 Windows 上启用独占地址绑定后再监听端口。"""
+
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class ZonePlanningApplication:
@@ -286,7 +300,12 @@ def create_server(
         HTTP 服务与应用实例。
     """
 
-    application = application or ZonePlanningApplication()
-    server = ThreadingHTTPServer((host, port), application.handler_class())
+    server = ExclusiveThreadingHTTPServer((host, port), BaseHTTPRequestHandler)
+    try:
+        application = application or ZonePlanningApplication()
+        server.RequestHandlerClass = application.handler_class()
+    except Exception:
+        server.server_close()
+        raise
     server.daemon_threads = True
     return server, application

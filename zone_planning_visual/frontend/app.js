@@ -418,6 +418,37 @@ function formatDistance(meters) {
   return meters >= 1000 ? `${formatNumber(meters / 1000, 2)} km` : `${formatNumber(meters, 0)} m`;
 }
 
+function validMetricNumber(value) {
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
+}
+
+function formatMetricNumber(value) {
+  if (!validMetricNumber(value)) return "无数据";
+  const number = Number(value);
+  return formatNumber(number, Number.isInteger(number) ? 0 : 2);
+}
+
+function renderRoomLoadMetrics(room) {
+  const dimensions = ["TOB", "TOH", "TOC"];
+  const metricsByDimension = room.loadMetrics || Object.fromEntries(dimensions.map((dimension) => [dimension, {
+    capacity: null,
+    currentLoad: null,
+    currentRate: room.loads?.[dimension],
+  }]));
+  const hasData = dimensions.some((dimension) => {
+    const metrics = metricsByDimension[dimension] || {};
+    return validMetricNumber(metrics.capacity) || validMetricNumber(metrics.currentLoad) || validMetricNumber(metrics.currentRate);
+  });
+  if (!hasData) return '<section class="detail-section"><h3>业务承载</h3><div class="load-empty">承载率报表无对应机房数据</div></section>';
+  const cards = dimensions.map((dimension) => {
+    const metrics = metricsByDimension[dimension] || {};
+    const rateText = validMetricNumber(metrics.currentRate) ? `${formatNumber(Number(metrics.currentRate) * 100, 1)}%` : "无数据";
+    const rateWidth = validMetricNumber(metrics.currentRate) ? Math.max(0, Math.min(100, Number(metrics.currentRate) * 100)) : 0;
+    return `<article class="load-dimension" data-load-dimension="${dimension}"><div class="load-dimension-head"><b>${dimension}</b><span>当前承载率 ${rateText}</span></div><div class="load-metric-grid"><div><span>总容量</span><b>${formatMetricNumber(metrics.capacity)}</b></div><div><span>当前承载量</span><b>${formatMetricNumber(metrics.currentLoad)}</b></div><div><span>当前承载率</span><b>${rateText}</b></div></div><div class="load-bar"><i style="width:${rateWidth}%"></i></div></article>`;
+  }).join("");
+  return `<section class="detail-section"><h3>业务承载</h3><div class="load-dimensions">${cards}</div></section>`;
+}
+
 async function apiRequest(path, options = {}) {
   const response = await fetch(path, options);
   const contentType = response.headers.get("content-type") || "";
@@ -1433,7 +1464,7 @@ function renderDetail(object) {
       detailSection("收敛结果", [["状态", object.status === "converged" ? "已收敛" : object.status === "unconverged" ? "未收敛" : "数据异常"], ["目标机房", object.sinkId || "无"], ["收敛距离", formatDistance(object.distance)], ["原因", object.reason || "—"]]);
   } else if (object.type === "room") {
     body = detailSection("机房概览", [["机房类型", object.roomKind === "new" ? "新建机房" : "现网机房"], ["机房级别", object.level], ["产权", object.propertyRight], ["下挂业务", object.relatedCount || 0], ["平均距离", formatDistance(object.avgDistance)], ["最大距离", formatDistance(object.maxDistance)]]) +
-      `<section class="detail-section"><h3>承载率</h3>${Object.entries(object.loads).map(([key, value]) => `<div class="load-row"><div class="load-row-head"><span>${key} 当前承载率</span><b>${formatNumber(value * 100, 1)}%</b></div><div class="load-bar"><i style="width:${Math.min(100, value * 100)}%"></i></div></div>`).join("")}</section>` +
+      renderRoomLoadMetrics(object) +
       detailSection("容量属性", [["基础容量", object.baseCapacity], ["家庭容量", formatNumber(object.homeCapacity)], ["企业容量", object.enterCapacity], ["建设成本", object.cost ? `¥${formatNumber(object.cost)}` : "已有资源"]]);
   } else if (object.type === "polygon") {
     body = detailSection("区域属性", [["行政区", object.name], ["行政代码", object.id], ["综区分组编号", object.solutionGroup || "未分组"], ["Cluster 名称", object.clusterName || object.cluster || "—"], ["区域类别", object.category], ["面积", `${formatNumber(object.area, 2)} km²`], ["常住人口", `${formatNumber(object.population, 2)} 万`], ["人口密度", `${formatNumber(object.density)} 人/km²`], ["数据口径", "2024 年"]]);

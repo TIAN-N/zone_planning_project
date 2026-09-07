@@ -23,7 +23,7 @@ from backend.storage import DatasetStorage, StorageError, atomic_write_json
 _SNAPSHOT_PATTERN = re.compile(r"^output\d*$")
 _SOLUTION_PATTERN = re.compile(r"^solution\d+$")
 _NUMBER_PATTERN = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
-_CACHE_SCHEMA_VERSION = 2
+_CACHE_SCHEMA_VERSION = 3
 _PARSE_LOCK = RLock()
 
 
@@ -467,6 +467,7 @@ class VersionParser:
                 "enterCapacity": parse_int(first_value(row, ("ENTER_CAPACITY", "enterCapacity")), 0),
                 "cost": parse_float(first_value(row, ("COST", "cost")), 0.0),
                 "loads": {},
+                "loadMetrics": {},
                 "relatedCount": 0,
                 "avgDistance": 0.0,
                 "maxDistance": 0.0,
@@ -630,22 +631,41 @@ class VersionParser:
         bearing_path = solution_path / "equipment_room_bearing_rate.csv"
         if not bearing_path.is_file():
             return
+        unmatched_room_ids: List[str] = []
         for row in read_csv_rows(bearing_path):
             room_id = str(first_value(row, ("机房ID", "ROOM_ID"))).strip()
             room = room_by_id.get(room_id)
             if room is None:
+                if room_id:
+                    unmatched_room_ids.append(room_id)
                 continue
-            room["loads"] = {
-                "TOB": parse_float(first_value(row, ("TOB当前承载率",)), 0.0),
-                "TOH": parse_float(first_value(row, ("TOH当前承载率",)), 0.0),
-                "TOC": parse_float(first_value(row, ("TOC当前承载率",)), 0.0),
-            }
+            load_metrics: Dict[str, Dict[str, Optional[float]]] = {}
+            for dimension in ("TOB", "TOH", "TOC"):
+                capacity = parse_float(first_value(row, (f"{dimension}容量",)))
+                current_load = parse_float(first_value(row, (f"{dimension}当前承载量",)))
+                current_rate = parse_float(first_value(row, (f"{dimension}当前承载率",)))
+                if current_rate is None and capacity not in (None, 0) and current_load is not None:
+                    current_rate = current_load / capacity
+                load_metrics[dimension] = {
+                    "capacity": capacity,
+                    "currentLoad": current_load,
+                    "currentRate": current_rate,
+                }
+            room["loadMetrics"] = load_metrics
+            room["loads"] = {dimension: values["currentRate"] for dimension, values in load_metrics.items()}
             room["potentialLoads"] = {
-                "TOB": parse_float(first_value(row, ("TOB潜在承载率",)), 0.0),
-                "TOH": parse_float(first_value(row, ("TOH潜在承载率",)), 0.0),
-                "TOC": parse_float(first_value(row, ("TOC潜在承载率",)), 0.0),
+                "TOB": parse_float(first_value(row, ("TOB潜在承载率",))),
+                "TOH": parse_float(first_value(row, ("TOH潜在承载率",))),
+                "TOC": parse_float(first_value(row, ("TOC潜在承载率",))),
             }
-            room["potentialIncome"] = parse_float(first_value(row, ("潜在收入",)), 0.0)
+            room["potentialIncome"] = parse_float(first_value(row, ("潜在收入",)))
+        if unmatched_room_ids:
+            warnings.append({
+                "level": "warning",
+                "code": "UNKNOWN_BEARING_ROOM",
+                "file": str(bearing_path.name),
+                "message": f"{len(unmatched_room_ids)} 条承载数据未匹配机房，示例：{', '.join(unmatched_room_ids[:5])}",
+            })
 
     def _read_site_select_cost(self, path: Path, warnings: List[Dict[str, Any]]) -> Optional[float]:
         if not path.is_file():

@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 #  Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 
@@ -27,6 +28,14 @@ POPULATION_2024: Dict[str, Dict[str, float]] = {
     "从化区": {"area": 1974.50, "population": 73.97, "density": 375},
     "增城区": {"area": 1616.47, "population": 159.97, "density": 990},
 }
+
+BEARING_RATE_FIELDS: Tuple[str, ...] = (
+    "机房ID", "综区ID",
+    "TOB当前承载量", "TOB潜在承载量", "TOB容量", "TOB当前承载率", "TOB潜在承载率",
+    "TOH当前承载量", "TOH潜在承载量", "TOH容量", "TOH当前承载率", "TOH潜在承载率",
+    "TOC当前承载量", "TOC潜在承载量", "TOC容量", "TOC当前承载率", "TOC潜在承载率",
+    "机房当前承载率得分", "机房潜在承载率得分", "潜在收入",
+)
 
 
 def point_in_ring(point: Tuple[float, float], ring: Sequence[Sequence[float]]) -> bool:
@@ -284,7 +293,8 @@ def build_sample(source_geojson: Path, target: Path, scale: float = 1.0) -> Dict
             all_rooms_by_district = {district: list(rooms) for district, rooms in rooms_by_district.items()}
             for room in new_rooms:
                 all_rooms_by_district.setdefault(str(room["zoneId"]), []).append({
-                    "CUSTOMER_SITE_ID": room["customerSiteId"], "ROOM_NAME": room["roomName"], "LONGITUDE": room["longitude"], "LATITUDE": room["latitude"], "ZONE_ID": room["zoneId"]
+                    "CUSTOMER_SITE_ID": room["customerSiteId"], "ROOM_NAME": room["roomName"], "LONGITUDE": room["longitude"], "LATITUDE": room["latitude"], "ZONE_ID": room["zoneId"],
+                    "BASE_CAPACITY": room["baseCapacity"], "HOME_CAPACITY": room["homeCapacity"], "ENTER_CAPACITY": room["enterCapacity"]
                 })
             result_rows: List[Dict[str, Any]] = []
             loads: Dict[str, List[float]] = {}
@@ -307,8 +317,32 @@ def build_sample(source_geojson: Path, target: Path, scale: float = 1.0) -> Dict
             for room in [item for group in all_rooms_by_district.values() for item in group]:
                 count = len(loads.get(str(room["CUSTOMER_SITE_ID"]), []))
                 base_rate = min(0.96, 0.18 + count / 70 + solution_generator.random() * 0.18)
-                bearing_rows.append({"机房ID": room["CUSTOMER_SITE_ID"], "综区ID": room["ZONE_ID"], "TOB当前承载率": f"{base_rate:.4f}", "TOB潜在承载率": f"{min(1.2, base_rate + 0.12):.4f}", "TOH当前承载率": f"{min(1.0, base_rate * 0.9):.4f}", "TOH潜在承载率": f"{min(1.2, base_rate + 0.08):.4f}", "TOC当前承载率": f"{min(1.0, base_rate * 0.82):.4f}", "TOC潜在承载率": f"{min(1.2, base_rate + 0.05):.4f}", "潜在收入": count * 2500})
-            write_csv(solution_root / "equipment_room_bearing_rate.csv", list(bearing_rows[0].keys()), bearing_rows)
+                capacities = {"TOB": int(room["BASE_CAPACITY"]), "TOH": int(room["HOME_CAPACITY"]), "TOC": int(room["ENTER_CAPACITY"])}
+                rates = {"TOB": base_rate, "TOH": min(1.0, base_rate * 0.9), "TOC": min(1.0, base_rate * 0.82)}
+                current_loads = {dimension: round(capacities[dimension] * rates[dimension]) for dimension in capacities}
+                current_rates = {dimension: current_loads[dimension] / capacities[dimension] for dimension in capacities}
+                potential_increments = {"TOB": 0.12, "TOH": 0.08, "TOC": 0.05}
+                potential_loads = {
+                    dimension: round(capacities[dimension] * min(1.2, current_rates[dimension] + potential_increments[dimension]))
+                    for dimension in capacities
+                }
+                potential_rates = {dimension: potential_loads[dimension] / capacities[dimension] for dimension in capacities}
+                bearing_row: Dict[str, Any] = {"机房ID": room["CUSTOMER_SITE_ID"], "综区ID": room["ZONE_ID"]}
+                for dimension in ("TOB", "TOH", "TOC"):
+                    bearing_row.update({
+                        f"{dimension}当前承载量": current_loads[dimension],
+                        f"{dimension}潜在承载量": potential_loads[dimension],
+                        f"{dimension}容量": capacities[dimension],
+                        f"{dimension}当前承载率": f"{current_rates[dimension]:.4f}",
+                        f"{dimension}潜在承载率": f"{potential_rates[dimension]:.4f}",
+                    })
+                bearing_row.update({
+                    "机房当前承载率得分": f"{sum(current_rates.values()) / len(current_rates):.4f}",
+                    "机房潜在承载率得分": f"{sum(potential_rates.values()) / len(potential_rates):.4f}",
+                    "潜在收入": count * 2500,
+                })
+                bearing_rows.append(bearing_row)
+            write_csv(solution_root / "equipment_room_bearing_rate.csv", BEARING_RATE_FIELDS, bearing_rows)
             total_distance = sum(float(row["DISTANCE"]) for row in result_rows if row["DISTANCE"])
             site_cost = round(sum(float(room["cost"]) for room in new_rooms) + total_distance * 4.8)
             algo_result = {"objectives": [1.0, site_cost, 0.72, 0.86, 0.81, 0.77, 0.01], "objective_name_list": ["zone_layout_completion_rate", "site_select_cost", "equipment_room_self_owned_rate", "agg_equipment_room_balance_load", "co_current_load_score", "co_potential_load_score", "cross_ratio"], "constraints": [0, 0, 0, 0], "constraint_name_list": ["ZONE_AREA", "CATEGORY_PURITY", "POLYGON_MAX", "CLUSTER_LINK"]}
